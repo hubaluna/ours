@@ -10060,6 +10060,150 @@ select option {
 .shopping-ai-parse-btn:disabled {
   opacity: 0.6;
 }
+
+/* Swipe-to-action rows (Shopping & Budget) */
+.swipe-row {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+}
+.swipe-row-content {
+  position: relative;
+  z-index: 1;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.swipe-row.is-dragging .swipe-row-content {
+  transition: none;
+}
+.swipe-row-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+  opacity: 0.85;
+  transition: opacity 0.15s ease;
+}
+.swipe-row-bg.is-armed {
+  opacity: 1;
+}
+.swipe-row-bg.is-right {
+  justify-content: flex-start;
+}
+.swipe-row-bg.is-left {
+  justify-content: flex-end;
+}
+.swipe-row-bg.is-positive {
+  background: #22c55e;
+}
+.swipe-row-bg.is-accent {
+  background: var(--accent);
+}
+.swipe-row-bg.is-danger {
+  background: #ef4444;
+}
+
+/* Budget AI summary card */
+.budget-ai-summary-card h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.budget-ai-summary-btn {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+}
+.budget-ai-summary-body {
+  display: grid;
+  gap: 8px;
+}
+.budget-ai-summary-headline {
+  margin: 0;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text);
+}
+.budget-ai-summary-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Live atmosphere toggle in Settings */
+.settings-atmosphere-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-edge);
+  cursor: pointer;
+}
+.settings-atmosphere-toggle input[type="checkbox"] {
+  margin-top: 2px;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.settings-atmosphere-toggle span {
+  display: grid;
+  gap: 2px;
+}
+.settings-atmosphere-toggle strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.settings-atmosphere-toggle small {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+/* Live atmosphere subtle CSS-only ambient glow (zero runtime overhead) */
+html[data-atmosphere="morning"] body {
+  background-image:
+    radial-gradient(circle at 12% 4%, rgba(255, 200, 120, 0.14), transparent 46%),
+    radial-gradient(circle at 88% 12%, rgba(255, 226, 173, 0.1), transparent 42%);
+}
+html[data-atmosphere="day"] body {
+  background-image:
+    radial-gradient(circle at 16% 0%, rgba(160, 210, 240, 0.1), transparent 48%);
+}
+html[data-atmosphere="evening"] body {
+  background-image:
+    radial-gradient(circle at 85% 6%, rgba(235, 148, 110, 0.14), transparent 48%),
+    radial-gradient(circle at 15% 88%, rgba(175, 130, 210, 0.08), transparent 45%);
+}
+html[data-atmosphere="night"] body {
+  background-image:
+    radial-gradient(circle at 20% 5%, rgba(95, 125, 205, 0.12), transparent 48%),
+    radial-gradient(circle at 84% 92%, rgba(70, 95, 165, 0.09), transparent 46%);
+}
+html[data-theme="dark"][data-atmosphere="morning"] body {
+  background-image:
+    radial-gradient(circle at 12% 4%, rgba(255, 195, 115, 0.08), transparent 46%);
+}
+html[data-theme="dark"][data-atmosphere="evening"] body {
+  background-image:
+    radial-gradient(circle at 85% 6%, rgba(225, 130, 95, 0.1), transparent 48%);
+}
+html[data-theme="dark"][data-atmosphere="night"] body {
+  background-image:
+    radial-gradient(circle at 20% 5%, rgba(85, 115, 200, 0.11), transparent 48%);
+}
 .budget-recurring-toggle {
   display: flex;
   align-items: center;

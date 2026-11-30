@@ -1,5 +1,24 @@
 import { useEffect, useState } from "react";
 import type { DarkPalette, LightPalette, Theme } from "../lib/types";
+import { kyivHour } from "../lib/utils";
+
+export type AtmosphereDayPart = "morning" | "day" | "evening" | "night";
+export type AtmosphereSeason = "winter" | "spring" | "summer" | "autumn";
+
+export function getAtmosphereDayPart(hour = kyivHour()): AtmosphereDayPart {
+  if (hour >= 5 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 18) return "day";
+  if (hour >= 18 && hour < 22) return "evening";
+  return "night";
+}
+
+export function getAtmosphereSeason(date = new Date()): AtmosphereSeason {
+  const month = date.getMonth() + 1;
+  if (month === 12 || month <= 2) return "winter";
+  if (month <= 5) return "spring";
+  if (month <= 8) return "summer";
+  return "autumn";
+}
 
 export interface PaletteOption<T extends string> {
   id: T;
@@ -95,6 +114,10 @@ export function useTheme() {
     const saved = localStorage.getItem("ours-palette-dark");
     return isDarkPalette(saved) ? saved : "forest";
   });
+  const [liveAtmosphere, setLiveAtmosphere] = useState<boolean>(() => {
+    const saved = localStorage.getItem("ours-live-atmosphere-v1");
+    return saved !== "0";
+  });
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() => {
     if (theme === "dark") return "dark";
     if (theme === "light") return "light";
@@ -131,6 +154,22 @@ export function useTheme() {
     return () => query.removeEventListener("change", apply);
   }, [theme, lightPalette, darkPalette]);
 
+  useEffect(() => {
+    localStorage.setItem("ours-live-atmosphere-v1", liveAtmosphere ? "1" : "0");
+    if (!liveAtmosphere) {
+      delete document.documentElement.dataset.atmosphere;
+      delete document.documentElement.dataset.season;
+      return;
+    }
+    const applyAtmosphere = () => {
+      document.documentElement.dataset.atmosphere = getAtmosphereDayPart();
+      document.documentElement.dataset.season = getAtmosphereSeason();
+    };
+    applyAtmosphere();
+    const timer = window.setInterval(applyAtmosphere, 15 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [liveAtmosphere]);
+
   return {
     theme,
     setTheme,
@@ -139,5 +178,7 @@ export function useTheme() {
     setLightPalette,
     darkPalette,
     setDarkPalette,
+    liveAtmosphere,
+    setLiveAtmosphere,
   };
 }

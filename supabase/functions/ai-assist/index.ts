@@ -265,7 +265,87 @@ Deno.serve(async (request) => {
     const body = (await request.json().catch(() => null)) as {
       action?: string;
       text?: string;
+      periodLabel?: string;
+      incomeTotal?: number | null;
+      expenseTotal?: number;
+      savingsTotal?: number;
+      savingsRate?: number | null;
+      topCategories?: Array<{ name: string; amount: number; percent: number }>;
     } | null;
+
+    if (body?.action === "budget_summary") {
+      const periodLabel = String(body.periodLabel ?? "обраний період").slice(0, 80);
+      const incomeTotal =
+        typeof body.incomeTotal === "number" ? body.incomeTotal : null;
+      const expenseTotal = Number(body.expenseTotal) || 0;
+      const savingsTotal = Number(body.savingsTotal) || 0;
+      const savingsRate =
+        typeof body.savingsRate === "number" ? body.savingsRate : null;
+      const topCategories = Array.isArray(body.topCategories)
+        ? body.topCategories
+            .slice(0, 8)
+            .map(
+              (c) =>
+                `- ${String(c.name ?? "").slice(0, 50)}: ${Math.round(Number(c.amount) || 0)} ₴ (${Math.round(Number(c.percent) || 0)}%)`,
+            )
+            .join("\n")
+        : "";
+
+      if (expenseTotal <= 0 && (incomeTotal === null || incomeTotal <= 0)) {
+        return Response.json(
+          { ok: false, error: "Недостатньо операцій для розбору" },
+          { status: 400, headers: cors },
+        );
+      }
+
+      const prompt = [
+        `You are a friendly personal finance helper for a Ukrainian couple.`,
+        `Analyze their budget summary for "${periodLabel}" and write a concise, warm, plain-Ukrainian breakdown (no jargon, polite "ви").`,
+        `Data:`,
+        `Income: ${incomeTotal === null ? "hidden" : `${Math.round(incomeTotal)} ₴`}`,
+        `Total expenses: ${Math.round(expenseTotal)} ₴`,
+        `Saved in Currency ("Валюта"): ${Math.round(savingsTotal)} ₴${savingsRate !== null ? ` (${savingsRate}% of income)` : ""}`,
+        topCategories ? `Top expense categories:\n${topCategories}` : "",
+        `Rules:`,
+        `- "headline": 1 short Ukrainian summary sentence (max 90 chars).`,
+        `- "insights": array of 3-4 short, specific, actionable Ukrainian bullet points (max 140 chars each) mentioning exact categories/amounts where helpful.`,
+        `- Do not use financial jargon or English words.`,
+        `- Return JSON ONLY: {"headline": string, "insights": string[]}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const parsed = await callGeminiJson<{
+        headline?: unknown;
+        insights?: unknown;
+      }>({
+        prompt,
+        timeoutMs: 12_000,
+      });
+
+      const headline =
+        typeof parsed?.headline === "string"
+          ? parsed.headline.trim().slice(0, 120)
+          : "";
+      const insights = Array.isArray(parsed?.insights)
+        ? parsed.insights
+            .map((s) => String(s ?? "").trim().slice(0, 180))
+            .filter(Boolean)
+            .slice(0, 4)
+        : [];
+
+      if (!headline && !insights.length) {
+        return Response.json(
+          { ok: false, error: "Не вдалося сформувати розбір" },
+          { status: 502, headers: cors },
+        );
+      }
+
+      return Response.json(
+        { ok: true, headline, insights },
+        { headers: cors },
+      );
+    }
 
     if (body?.action === "shopping_text") {
       const text = String(body.text ?? "").trim().slice(0, 600);

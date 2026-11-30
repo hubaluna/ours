@@ -381,6 +381,8 @@ export default function App() {
     setLightPalette,
     darkPalette,
     setDarkPalette,
+    liveAtmosphere,
+    setLiveAtmosphere,
   } = useTheme();
   const mascot = useOccasionalCat();
   const [tab, setTab] = useState<Tab>("home"),
@@ -964,6 +966,8 @@ export default function App() {
                       setLightPalette={setLightPalette}
                       darkPalette={darkPalette}
                       setDarkPalette={setDarkPalette}
+                      liveAtmosphere={liveAtmosphere}
+                      setLiveAtmosphere={setLiveAtmosphere}
                       updateServiceWorker={updateServiceWorker}
                     />
                   </Suspense>

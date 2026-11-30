@@ -69,6 +69,8 @@ export default function Settings({
   setLightPalette,
   darkPalette,
   setDarkPalette,
+  liveAtmosphere = true,
+  setLiveAtmosphere,
   updateServiceWorker,
 }: {
   onClose: () => void;
@@ -79,6 +81,8 @@ export default function Settings({
   setLightPalette: (palette: LightPalette) => void;
   darkPalette: DarkPalette;
   setDarkPalette: (palette: DarkPalette) => void;
+  liveAtmosphere?: boolean;
+  setLiveAtmosphere?: (enabled: boolean) => void;
   updateServiceWorker?: (reloadPage?: boolean) => Promise<void>;
 }) {
   const {
@@ -421,6 +425,21 @@ export default function Settings({
                   })}
             </div>
           </div>
+          {setLiveAtmosphere && (
+            <label className="settings-atmosphere-toggle">
+              <input
+                type="checkbox"
+                checked={liveAtmosphere}
+                onChange={(e) => setLiveAtmosphere(e.target.checked)}
+              />
+              <span>
+                <strong>Жива атмосфера за часом доби</strong>
+                <small>
+                  Ледь помітний відтінок фону змінюється зранку, вдень і ввечері.
+                </small>
+              </span>
+            </label>
+          )}
         </section>
         <section className="settings-section">
           <div className="mascot-slider-card">

@@ -1,9 +1,18 @@
 import { useState } from "react";
 import { AnimatePresence } from "motion/react";
-import { CheckCheck, History, Link2, SlidersHorizontal } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  History,
+  Link2,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import { useApp } from "../hooks/AppContext";
 import { categories, type ShoppingItem } from "../lib/types";
 import { ShoppingRow } from "../components/ShoppingRow";
+import { SwipeRow } from "../components/SwipeRow";
 import {
   BottomSheet,
   Button,
@@ -19,7 +28,8 @@ import { kyivDate, longDate, money } from "../lib/utils";
 import { addDays } from "../lib/plant-care";
 import { groceryCatalogCategory } from "../lib/grocery-catalog";
 export default function Shopping() {
-  const { data, archive, repeat, pending, addShoppingBatch } = useApp();
+  const { data, archive, repeat, pending, addShoppingBatch, update, remove } =
+    useApp();
   const [form, setForm] = useState<ShoppingItem | "new" | null>(null),
     [history, setHistory] = useState(false),
     [historySearch, setHistorySearch] = useState(""),
@@ -190,11 +200,24 @@ export default function Shopping() {
               <section className="shopping-category-group" key={group.name}>
                 <h2 className="shopping-category-heading">{group.name}</h2>
                 {group.items.map(({ item }) => (
-                  <ShoppingRow
+                  <SwipeRow
                     key={item.id}
-                    item={item}
-                    onEdit={() => setForm(item)}
-                  />
+                    onSwipeRight={() =>
+                      void update(
+                        "shopping_items",
+                        item.id,
+                        { purchased: true },
+                        "Куплено",
+                      )
+                    }
+                    onSwipeLeft={() => void remove("shopping_items", item.id)}
+                    rightLabel="Куплено"
+                    leftLabel="Видалити"
+                    rightIcon={<Check size={15} />}
+                    leftIcon={<Trash2 size={15} />}
+                  >
+                    <ShoppingRow item={item} onEdit={() => setForm(item)} />
+                  </SwipeRow>
                 ))}
               </section>
             )}
@@ -231,11 +254,27 @@ export default function Shopping() {
                   <div className="shopping-category-group" key={group.name}>
                     <h3 className="shopping-category-heading">{group.name}</h3>
                     {group.items.map(({ item }) => (
-                      <ShoppingRow
+                      <SwipeRow
                         key={item.id}
-                        item={item}
-                        onEdit={() => setForm(item)}
-                      />
+                        onSwipeRight={() =>
+                          void update(
+                            "shopping_items",
+                            item.id,
+                            { purchased: false },
+                            "Повернуто до списку",
+                          )
+                        }
+                        onSwipeLeft={() =>
+                          void remove("shopping_items", item.id)
+                        }
+                        rightLabel="Повернути"
+                        leftLabel="Видалити"
+                        rightIcon={<RotateCcw size={14} />}
+                        leftIcon={<Trash2 size={15} />}
+                        rightTone="accent"
+                      >
+                        <ShoppingRow item={item} onEdit={() => setForm(item)} />
+                      </SwipeRow>
                     ))}
                   </div>
                 ))}

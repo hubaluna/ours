@@ -26,6 +26,7 @@ import {
   Search,
   Settings2,
   Smartphone,
+  Sparkles,
   SquarePen,
   Trash2,
   Upload,
@@ -33,7 +34,12 @@ import {
   X,
 } from "lucide-react";
 import { useApp } from "../hooks/AppContext";
-import { parseReceiptPhoto } from "../lib/ai-assist";
+import {
+  fetchBudgetAiSummary,
+  parseReceiptPhoto,
+  type AiBudgetSummary,
+} from "../lib/ai-assist";
+import { SwipeRow } from "../components/SwipeRow";
 import {
   CUSTOM_CATEGORY_EMOJIS,
   autoCategorizeMerchant,
@@ -131,6 +137,12 @@ export default function Budget({
     useState<AnalyticsChartMode>("sankey");
   const [showAllExpenseCats, setShowAllExpenseCats] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  const [aiSummary, setAiSummary] = useState<AiBudgetSummary | null>(null);
+  const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
+
+  useEffect(() => {
+    setAiSummary(null);
+  }, [periodPreset, scope, customFrom, customTo]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [txLimit, setTxLimit] = useState(30);
@@ -825,6 +837,72 @@ export default function Budget({
               </div>
             </div>
           </div>
+          {!demo && (
+            <div className="budget-section-card glass budget-ai-summary-card">
+              <div className="budget-section-head">
+                <h2>
+                  <Sparkles size={15} /> Короткий розбір бюджету
+                </h2>
+                <Button
+                  type="button"
+                  className="secondary budget-ai-summary-btn"
+                  busy={aiSummaryLoading}
+                  disabled={
+                    aiSummaryLoading ||
+                    (stats.expenseTotal <= 0 &&
+                      (stats.incomeTotal === null || stats.incomeTotal <= 0))
+                  }
+                  onClick={async () => {
+                    setAiSummaryLoading(true);
+                    try {
+                      const res = await fetchBudgetAiSummary({
+                        periodLabel: period.label,
+                        incomeTotal: stats.incomeTotal,
+                        expenseTotal: stats.expenseTotal,
+                        savingsTotal: stats.savingsTotal,
+                        savingsRate: stats.savingsRate,
+                        topCategories: stats.expenseRows.slice(0, 8).map((r) => ({
+                          name: r.name,
+                          amount: r.amount,
+                          percent: r.percent,
+                        })),
+                      });
+                      if (res.error || !res.data) {
+                        notify(res.error || "Не вдалося сформувати розбір.");
+                        return;
+                      }
+                      setAiSummary(res.data);
+                    } finally {
+                      setAiSummaryLoading(false);
+                    }
+                  }}
+                >
+                  {aiSummary ? "Оновити" : "Зробити розбір"}
+                </Button>
+              </div>
+              {aiSummary ? (
+                <div className="budget-ai-summary-body">
+                  {aiSummary.headline && (
+                    <p className="budget-ai-summary-headline">
+                      {aiSummary.headline}
+                    </p>
+                  )}
+                  {aiSummary.insights.length > 0 && (
+                    <ul className="budget-ai-summary-list">
+                      {aiSummary.insights.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <p className="settings-help">
+                  Натисніть «Зробити розбір», щоб отримати 3–4 короткі висновки
+                  за обраний період простою мовою.
+                </p>
+              )}
+            </div>
+          )}
           </>
         )}
 
@@ -1083,13 +1161,9 @@ export default function Budget({
                     );
                     const actor = data.profiles.find((p) => p.id === tx.user_id);
                     return (
-                      <button
+                      <SwipeRow
                         key={tx.id}
-                        type="button"
-                        className={`budget-skarbo-tx-row ${
-                          tx.status === "needs_review" ? "is-pending" : ""
-                        }`}
-                        onClick={() => {
+                        onSwipeRight={() => {
                           if (tx.status === "needs_review") {
                             setReviewTx(tx);
                           } else {
@@ -1097,54 +1171,75 @@ export default function Budget({
                             setTxSheetOpen(true);
                           }
                         }}
+                        onSwipeLeft={() => void removeBudgetTransaction(tx.id)}
+                        rightLabel="Змінити"
+                        leftLabel="Видалити"
+                        rightIcon={<SquarePen size={14} />}
+                        leftIcon={<Trash2 size={15} />}
+                        rightTone="accent"
                       >
-                        <span
-                          className="budget-skarbo-tx-tile"
-                          aria-hidden="true"
-                          style={{
-                            backgroundColor: `color-mix(in srgb, ${meta.color} 18%, transparent)`,
-                            borderColor: `color-mix(in srgb, ${meta.color} 32%, transparent)`,
+                        <button
+                          type="button"
+                          className={`budget-skarbo-tx-row ${
+                            tx.status === "needs_review" ? "is-pending" : ""
+                          }`}
+                          onClick={() => {
+                            if (tx.status === "needs_review") {
+                              setReviewTx(tx);
+                            } else {
+                              setEditingTx(tx);
+                              setTxSheetOpen(true);
+                            }
                           }}
                         >
-                          {meta.emoji}
-                        </span>
-                        <span className="budget-tx-body">
-                          <strong>
-                            {tx.merchant || meta.name}
-                            {tx.is_private && (
-                              <Lock
-                                size={12}
-                                className="budget-lock-icon"
-                                aria-label="Приватний запис"
+                          <span
+                            className="budget-skarbo-tx-tile"
+                            aria-hidden="true"
+                            style={{
+                              backgroundColor: `color-mix(in srgb, ${meta.color} 18%, transparent)`,
+                              borderColor: `color-mix(in srgb, ${meta.color} 32%, transparent)`,
+                            }}
+                          >
+                            {meta.emoji}
+                          </span>
+                          <span className="budget-tx-body">
+                            <strong>
+                              {tx.merchant || meta.name}
+                              {tx.is_private && (
+                                <Lock
+                                  size={12}
+                                  className="budget-lock-icon"
+                                  aria-label="Приватний запис"
+                                />
+                              )}
+                            </strong>
+                            <small>
+                              {formatBudgetDayHeading(tx.occurred_on, today)}{" "}
+                              · {meta.name}
+                              {tx.source === "apple_pay" ? " · Apple Pay" : ""}
+                            </small>
+                          </span>
+                          <span className="budget-tx-right">
+                            <strong
+                              className={`budget-tx-amount ${
+                                tx.kind === "income" ? "is-income" : "is-expense"
+                              }`}
+                            >
+                              {formatUAH(tx.amount, {
+                                signed: true,
+                                kind: tx.kind,
+                              })}
+                            </strong>
+                            {actor && data.profiles.length > 1 && (
+                              <Avatar
+                                name={actor.name}
+                                path={actor.avatar_path}
+                                size="small"
                               />
                             )}
-                          </strong>
-                          <small>
-                            {formatBudgetDayHeading(tx.occurred_on, today)}{" "}
-                            · {meta.name}
-                            {tx.source === "apple_pay" ? " · Apple Pay" : ""}
-                          </small>
-                        </span>
-                        <span className="budget-tx-right">
-                          <strong
-                            className={`budget-tx-amount ${
-                              tx.kind === "income" ? "is-income" : "is-expense"
-                            }`}
-                          >
-                            {formatUAH(tx.amount, {
-                              signed: true,
-                              kind: tx.kind,
-                            })}
-                          </strong>
-                          {actor && data.profiles.length > 1 && (
-                            <Avatar
-                              name={actor.name}
-                              path={actor.avatar_path}
-                              size="small"
-                            />
-                          )}
-                        </span>
-                      </button>
+                          </span>
+                        </button>
+                      </SwipeRow>
                     );
                   })}
                 </div>

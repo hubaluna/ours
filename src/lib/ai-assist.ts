@@ -23,6 +23,11 @@ export type AiShoppingItem = {
   category: string;
 };
 
+export type AiBudgetSummary = {
+  headline: string;
+  insights: string[];
+};
+
 async function authHeaders(): Promise<Record<string, string> | null> {
   if (!supabase || !supabaseUrl || !supabasePublishableKey) return null;
   const { data } = await supabase.auth.getSession();
@@ -207,6 +212,63 @@ export async function parseShoppingPhrase(
     return {
       items: [],
       error: "Не вдалося розібрати фразу. Перевірте інтернет.",
+    };
+  }
+}
+
+export async function fetchBudgetAiSummary(payload: {
+  periodLabel: string;
+  incomeTotal: number | null;
+  expenseTotal: number;
+  savingsTotal: number;
+  savingsRate: number | null;
+  topCategories: Array<{ name: string; amount: number; percent: number }>;
+}): Promise<{ data: AiBudgetSummary | null; error: string | null }> {
+  if (!navigator.onLine) {
+    return { data: null, error: "Для розбору бюджету потрібен інтернет." };
+  }
+  const headers = await authHeaders();
+  if (!headers) {
+    return {
+      data: null,
+      error: "Увійдіть у спільний простір, щоб отримати розбір бюджету.",
+    };
+  }
+  try {
+    const res = await fetch(endpointUrl(), {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "budget_summary", ...payload }),
+      signal: AbortSignal.timeout(18_000),
+    });
+    if (res.status === 429) {
+      return { data: null, error: "Забагато запитів. Спробуйте за хвилину." };
+    }
+    if (!res.ok) {
+      return {
+        data: null,
+        error: "Короткий розбір зараз недоступний. Спробуйте трохи пізніше.",
+      };
+    }
+    const body = (await res.json()) as {
+      ok?: boolean;
+      headline?: string;
+      insights?: string[];
+    };
+    if (!body.ok || (!body.headline && !body.insights?.length)) {
+      return { data: null, error: "Не вдалося сформувати розбір." };
+    }
+    return {
+      data: {
+        headline: String(body.headline ?? ""),
+        insights: Array.isArray(body.insights) ? body.insights.map(String) : [],
+      },
+      error: null,
+    };
+  } catch {
+    return {
+      data: null,
+      error: "Не вдалося сформувати розбір. Перевірте інтернет.",
     };
   }
 }
