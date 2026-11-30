@@ -2,8 +2,9 @@ export const MIN_AI_CATEGORY_CONFIDENCE = 0.85;
 
 const GEMINI_API_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_TEXT_MODEL = "gemini-2.5-flash-lite";
-const DEFAULT_VISION_MODEL = "gemini-2.5-flash";
+const DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_VISION_MODEL = "gemini-3.8-flash";
+const FALLBACK_MODEL = "gemini-flash-lite-latest";
 
 export type GeminiCategoryOption = {
   id: string;
@@ -104,46 +105,59 @@ export async function callGeminiJson<T>({
       ? AbortSignal.any([signal, timeoutSignal])
       : signal || timeoutSignal;
 
-  try {
-    const response = await fetch(
-      `${GEMINI_API_BASE}/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            temperature: 0.1,
-          },
-        }),
-        signal: combinedSignal,
-      },
-    );
-    if (!response.ok) {
+  const modelsToTry =
+    chosenModel === FALLBACK_MODEL
+      ? [chosenModel]
+      : [chosenModel, FALLBACK_MODEL];
+
+  const bodyJson = JSON.stringify({
+    contents: [{ role: "user", parts }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.1,
+    },
+  });
+
+  for (const activeModel of modelsToTry) {
+    try {
+      const response = await fetch(
+        `${GEMINI_API_BASE}/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bodyJson,
+          signal: combinedSignal,
+        },
+      );
+      if (!response.ok) {
+        console.warn(
+          `[gemini] HTTP ${response.status} for model ${activeModel}`,
+        );
+        if (response.status === 404 || response.status === 503) {
+          continue;
+        }
+        return null;
+      }
+      const payload = (await response.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const text =
+        payload.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text ?? "")
+          .join("") ?? "";
+      const parsed = extractJsonFromGeminiText(text);
+      return parsed && typeof parsed === "object" ? (parsed as T) : null;
+    } catch (err) {
       console.warn(
-        `[gemini] HTTP ${response.status} for model ${chosenModel}`,
+        `[gemini] request failed for ${activeModel}:`,
+        err instanceof Error ? err.message : "unknown",
       );
       return null;
     }
-    const payload = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const text =
-      payload.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text ?? "")
-        .join("") ?? "";
-    const parsed = extractJsonFromGeminiText(text);
-    return parsed && typeof parsed === "object" ? (parsed as T) : null;
-  } catch (err) {
-    console.warn(
-      "[gemini] request failed:",
-      err instanceof Error ? err.message : "unknown",
-    );
-    return null;
   }
+  return null;
 }
 
 export async function classifyMerchantWithGemini({
