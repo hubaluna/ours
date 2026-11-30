@@ -26,7 +26,6 @@ import {
   Search,
   Settings2,
   Smartphone,
-  Sparkles,
   SquarePen,
   Trash2,
   Upload,
@@ -34,11 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { useApp } from "../hooks/AppContext";
-import {
-  fetchBudgetAiSummary,
-  parseReceiptPhoto,
-  type AiBudgetSummary,
-} from "../lib/ai-assist";
+import { parseReceiptPhoto } from "../lib/ai-assist";
 import { SwipeRow } from "../components/SwipeRow";
 import {
   CUSTOM_CATEGORY_EMOJIS,
@@ -137,12 +132,6 @@ export default function Budget({
     useState<AnalyticsChartMode>("sankey");
   const [showAllExpenseCats, setShowAllExpenseCats] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
-  const [aiSummary, setAiSummary] = useState<AiBudgetSummary | null>(null);
-  const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
-
-  useEffect(() => {
-    setAiSummary(null);
-  }, [periodPreset, scope, customFrom, customTo]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [txLimit, setTxLimit] = useState(30);
@@ -837,72 +826,6 @@ export default function Budget({
               </div>
             </div>
           </div>
-          {!demo && (
-            <div className="budget-section-card glass budget-ai-summary-card">
-              <div className="budget-section-head">
-                <h2>
-                  <Sparkles size={15} /> Короткий розбір бюджету
-                </h2>
-                <Button
-                  type="button"
-                  className="secondary budget-ai-summary-btn"
-                  busy={aiSummaryLoading}
-                  disabled={
-                    aiSummaryLoading ||
-                    (stats.expenseTotal <= 0 &&
-                      (stats.incomeTotal === null || stats.incomeTotal <= 0))
-                  }
-                  onClick={async () => {
-                    setAiSummaryLoading(true);
-                    try {
-                      const res = await fetchBudgetAiSummary({
-                        periodLabel: period.label,
-                        incomeTotal: stats.incomeTotal,
-                        expenseTotal: stats.expenseTotal,
-                        savingsTotal: stats.savingsTotal,
-                        savingsRate: stats.savingsRate,
-                        topCategories: stats.expenseRows.slice(0, 8).map((r) => ({
-                          name: r.name,
-                          amount: r.amount,
-                          percent: r.percent,
-                        })),
-                      });
-                      if (res.error || !res.data) {
-                        notify(res.error || "Не вдалося сформувати розбір.");
-                        return;
-                      }
-                      setAiSummary(res.data);
-                    } finally {
-                      setAiSummaryLoading(false);
-                    }
-                  }}
-                >
-                  {aiSummary ? "Оновити" : "Зробити розбір"}
-                </Button>
-              </div>
-              {aiSummary ? (
-                <div className="budget-ai-summary-body">
-                  {aiSummary.headline && (
-                    <p className="budget-ai-summary-headline">
-                      {aiSummary.headline}
-                    </p>
-                  )}
-                  {aiSummary.insights.length > 0 && (
-                    <ul className="budget-ai-summary-list">
-                      {aiSummary.insights.map((line, i) => (
-                        <li key={i}>{line}</li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ) : (
-                <p className="settings-help">
-                  Натисніть «Зробити розбір», щоб отримати 3–4 короткі висновки
-                  за обраний період простою мовою.
-                </p>
-              )}
-            </div>
-          )}
           </>
         )}
 
