@@ -712,7 +712,7 @@ describe("Compact seven-tab app", () => {
       await screen.findByRole("heading", { name: "Бюджет" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/23 040 ₴/)).toBeInTheDocument();
-    expect(screen.getByText(/Норма заощаджень 96%/)).toBeInTheDocument();
+    expect(screen.getByText(/Заощаджено 0 ₴ \(0%\)/)).toBeInTheDocument();
 
     const initialCount = saved().budgetTransactions.length;
     await user.click(

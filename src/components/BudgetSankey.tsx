@@ -298,26 +298,12 @@ export function BudgetSankeyCard({
               </div>
               <div className="budget-sankey-stat">
                 <span>
-                  {layout.deficit > 0
-                    ? "Із заощаджень"
-                    : layout.savingsRate !== null && layout.surplus > 0
-                      ? `Залишок · ${layout.savingsRate}%`
-                      : "Заощаджено"}
+                  {layout.savingsRate !== null
+                    ? `Заощаджено · ${layout.savingsRate}%`
+                    : "Заощаджено"}
                 </span>
-                <strong
-                  className={
-                    layout.surplus > 0
-                      ? "is-income"
-                      : layout.deficit > 0
-                        ? "is-deficit"
-                        : ""
-                  }
-                >
-                  {layout.incomeHidden
-                    ? "—"
-                    : layout.deficit > 0
-                      ? `−${formatUAH(layout.deficit)}`
-                      : formatUAH(layout.surplus)}
+                <strong className={layout.savingsTotal > 0 ? "is-income" : ""}>
+                  {formatUAH(layout.savingsTotal)}
                 </strong>
               </div>
             </div>

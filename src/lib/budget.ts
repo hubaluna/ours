@@ -333,6 +333,15 @@ export function formatBudgetDayHeading(
     .trim();
 }
 
+export function isSavingsCategory(
+  row: Pick<CategoryBreakdownRow, "key" | "name">,
+): boolean {
+  return (
+    row.key === "currency" ||
+    row.name.trim().toLowerCase() === "валюта"
+  );
+}
+
 export function computeBudgetStats(params: {
   transactions: BudgetTransaction[];
   customCategories: BudgetCategory[];
@@ -346,6 +355,7 @@ export function computeBudgetStats(params: {
   expenseTotal: number;
   incomeTotal: number | null;
   balance: number | null;
+  savingsTotal: number;
   savingsRate: number | null;
   expenseRows: CategoryBreakdownRow[];
   incomeRows: CategoryBreakdownRow[];
@@ -420,9 +430,15 @@ export function computeBudgetStats(params: {
     incomeTotal === null
       ? null
       : Math.round((incomeTotal - expense.total) * 100) / 100;
+  const savingsTotal =
+    Math.round(
+      expense.rows
+        .filter(isSavingsCategory)
+        .reduce((sum, row) => sum + row.amount, 0) * 100,
+    ) / 100;
   const savingsRate =
     incomeTotal !== null && incomeTotal > 0
-      ? Math.round(((incomeTotal - expense.total) / incomeTotal) * 100)
+      ? Math.round((savingsTotal / incomeTotal) * 100)
       : null;
 
   return {
@@ -439,6 +455,7 @@ export function computeBudgetStats(params: {
     expenseTotal: expense.total,
     incomeTotal,
     balance,
+    savingsTotal,
     savingsRate,
     expenseRows: expense.rows,
     incomeRows: income.rows,

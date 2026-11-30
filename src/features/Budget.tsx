@@ -624,9 +624,10 @@ export default function Budget({
                   </>
                 )}
               </span>
-              {stats.savingsRate !== null && (
+              {(stats.savingsTotal > 0 || stats.savingsRate !== null) && (
                 <span className="budget-hero-rate">
-                  Норма заощаджень {stats.savingsRate}%
+                  Заощаджено {formatUAH(stats.savingsTotal)}
+                  {stats.savingsRate !== null ? ` (${stats.savingsRate}%)` : ""}
                 </span>
               )}
             </div>
@@ -790,6 +791,34 @@ export default function Budget({
                           : 0
                       }%`,
                       backgroundColor: "#EF4444",
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="budget-ratio-row">
+                <div>
+                  <span>Заощадження (Валюта)</span>
+                  <strong className={stats.savingsTotal > 0 ? "is-income" : ""}>
+                    {stats.partnerHidden
+                      ? "Приховано"
+                      : formatUAH(stats.savingsTotal)}
+                  </strong>
+                </div>
+                <div className="budget-skarbo-track">
+                  <div
+                    className="budget-skarbo-fill"
+                    style={{
+                      width: `${
+                        stats.savingsTotal > 0
+                          ? Math.min(
+                              100,
+                              (stats.savingsTotal /
+                                Math.max(stats.incomeTotal ?? 0, stats.expenseTotal, 1)) *
+                                100,
+                            )
+                          : 0
+                      }%`,
+                      backgroundColor: "#84CC16",
                     }}
                   />
                 </div>

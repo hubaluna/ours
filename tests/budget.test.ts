@@ -761,7 +761,7 @@ describe("budget module", () => {
       { key: "freelance", name: "Фріланс", emoji: "💻", color: "#10B981", amount: 15000, percent: 20, count: 1 },
     ];
     const expenseRows = [
-      { key: "home", name: "Житло", emoji: "🏠", color: "#3B82F6", amount: 18000, percent: 40, count: 1 },
+      { key: "currency", name: "Валюта", emoji: "💱", color: "#84CC16", amount: 18000, percent: 40, count: 1 },
       { key: "groceries", name: "Продукти", emoji: "🛒", color: "#F97316", amount: 12000, percent: 26.7, count: 9 },
       { key: "restaurants", name: "Кафе", emoji: "☕", color: "#EC4899", amount: 5000, percent: 11.1, count: 6 },
       { key: "transport", name: "Транспорт", emoji: "🚕", color: "#8B5CF6", amount: 3000, percent: 6.7, count: 4 },
@@ -771,7 +771,7 @@ describe("budget module", () => {
       { key: "gifts", name: "Подарунки", emoji: "🎁", color: "#F43F5E", amount: 1000, percent: 2.2, count: 1 },
     ];
 
-    // 1. Surplus period: income (75 000) > expense (45 000) => 30 000 savings at top of right column + grouped tail
+    // 1. Surplus period: income (75 000) > expense (45 000) => 30 000 surplus ("Залишок"), savings = 18 000 (currency, 24%)
     const surplusLayout = buildBudgetSankey({
       incomeRows,
       expenseRows,
@@ -781,8 +781,10 @@ describe("budget module", () => {
     expect(surplusLayout.totalFlow).toBe(75000);
     expect(surplusLayout.surplus).toBe(30000);
     expect(surplusLayout.deficit).toBe(0);
-    expect(surplusLayout.savingsRate).toBe(40);
+    expect(surplusLayout.savingsTotal).toBe(18000);
+    expect(surplusLayout.savingsRate).toBe(24);
     expect(surplusLayout.rightNodes[0].kind).toBe("savings");
+    expect(surplusLayout.rightNodes[0].name).toBe("Залишок");
     expect(surplusLayout.rightNodes[0].amount).toBe(30000);
     const tailNode = surplusLayout.rightNodes[surplusLayout.rightNodes.length - 1];
     expect(tailNode.kind).toBe("other_expense");

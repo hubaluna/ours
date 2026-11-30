@@ -1,4 +1,4 @@
-import type { CategoryBreakdownRow } from "./budget";
+import { isSavingsCategory, type CategoryBreakdownRow } from "./budget";
 
 export type SankeySide = "left" | "right";
 
@@ -49,6 +49,7 @@ export type BudgetSankeyLayout = {
   expenseTotal: number;
   surplus: number;
   deficit: number;
+  savingsTotal: number;
   savingsRate: number | null;
   incomeHidden: boolean;
   hub: {
@@ -301,9 +302,15 @@ export function buildBudgetSankey(params: {
     !incomeHidden && safeIncome > 0 && safeExpense > safeIncome
       ? Math.round((safeExpense - safeIncome) * 100) / 100
       : 0;
+  const savingsTotal =
+    Math.round(
+      expenseRows
+        .filter(isSavingsCategory)
+        .reduce((sum, row) => sum + row.amount, 0) * 100,
+    ) / 100;
   const savingsRate =
     !incomeHidden && safeIncome > 0
-      ? Math.round(((safeIncome - safeExpense) / safeIncome) * 100)
+      ? Math.round((savingsTotal / safeIncome) * 100)
       : null;
 
   if (totalFlow <= 0) {
@@ -315,6 +322,7 @@ export function buildBudgetSankey(params: {
       expenseTotal: safeExpense,
       surplus: 0,
       deficit: 0,
+      savingsTotal: 0,
       savingsRate: null,
       incomeHidden,
       hub: {
@@ -339,7 +347,7 @@ export function buildBudgetSankey(params: {
         id: "deficit",
         categoryKey: null,
         kind: "deficit",
-        name: "Із заощаджень",
+        name: "З балансу",
         emoji: "🪙",
         color: "#F59E0B",
         amount: deficit,
@@ -369,8 +377,8 @@ export function buildBudgetSankey(params: {
       id: "savings",
       categoryKey: null,
       kind: "savings",
-      name: "Заощадження",
-      emoji: "🌿",
+      name: "Залишок",
+      emoji: "💳",
       color: "#22C55E",
       amount: surplus,
       count: 0,
@@ -464,6 +472,7 @@ export function buildBudgetSankey(params: {
     expenseTotal: safeExpense,
     surplus,
     deficit,
+    savingsTotal,
     savingsRate,
     incomeHidden,
     hub: {
