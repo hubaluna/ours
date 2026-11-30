@@ -651,13 +651,16 @@ function useStore() {
                   saveLocalRecurrence(m.entityId, wantedRec);
                 }
               } else if (m.table === "pantry") {
-                await checked(
-                  supabase
-                    .from("pantry_items")
-                    .insert(m.payload!)
-                    .select("id")
-                    .single(),
-                );
+                const { id: _dropId, ...cleanPantryPayload } = m.payload!;
+                void _dropId;
+                const { error } = await supabase
+                  .from("pantry_items")
+                  .insert(cleanPantryPayload)
+                  .select("id")
+                  .single();
+                if (error && (error as { code?: string }).code !== "23505") {
+                  throw error;
+                }
               } else {
                 const { error } = await supabase
                   .from(m.table)
@@ -2697,8 +2700,7 @@ function useStore() {
         op: "insert",
         entityId: row.id,
         payload: {
-          id: row.id,
-          couple_id: coupleId,
+          couple_id: coupleId ?? coupleIdRef.current,
           name: row.name,
           normalized_name: row.normalized_name,
           quantity: row.quantity,
@@ -2719,8 +2721,7 @@ function useStore() {
               supabase
                 .from("pantry_items")
                 .insert({
-                  id: row.id,
-                  couple_id: coupleId,
+                  couple_id: coupleId ?? coupleIdRef.current,
                   name: row.name,
                   normalized_name: row.normalized_name,
                   quantity: row.quantity,
@@ -2753,8 +2754,7 @@ function useStore() {
                 op: "insert",
                 entityId: row.id,
                 payload: {
-                  id: row.id,
-                  couple_id: coupleId,
+                  couple_id: coupleId ?? coupleIdRef.current,
                   name: row.name,
                   normalized_name: row.normalized_name,
                   quantity: row.quantity,
@@ -5137,7 +5137,6 @@ function useStore() {
                 pantry
                   .filter((p) => p.name)
                   .map((p) => ({
-                    id: p.id,
                     couple_id: activeCoupleId,
                     name: p.name,
                     normalized_name:
