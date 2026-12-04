@@ -2233,6 +2233,39 @@ export function suggestRulePattern(raw: string): string {
   return (stripped || cleaned).slice(0, 100);
 }
 
+export type ApplePayCurrency = "UAH" | "USD" | "EUR" | "PLN" | "GBP";
+
+const UAH_RE = /\bUAH\b|₴|грн/i;
+const USD_RE = /\bUSD\b|US\$|\$/i;
+const EUR_RE = /\bEUR\b|€/i;
+const PLN_RE = /\bPLN\b|zł|\bzl\b/i;
+const GBP_RE = /\bGBP\b|£/i;
+
+export function detectApplePayCurrency(
+  rawAmount: unknown,
+  explicitCurrency?: unknown,
+): ApplePayCurrency {
+  if (typeof explicitCurrency === "string" && explicitCurrency.trim()) {
+    const cur = explicitCurrency.trim();
+    if (UAH_RE.test(cur)) return "UAH";
+    if (USD_RE.test(cur)) return "USD";
+    if (EUR_RE.test(cur)) return "EUR";
+    if (PLN_RE.test(cur)) return "PLN";
+    if (GBP_RE.test(cur)) return "GBP";
+  }
+  if (typeof rawAmount === "string") {
+    const text = rawAmount.normalize("NFKC");
+    // If bank notification already includes UAH amount alongside foreign currency,
+    // parseApplePayAmount extracts the UAH amount directly.
+    if (UAH_RE.test(text)) return "UAH";
+    if (USD_RE.test(text)) return "USD";
+    if (EUR_RE.test(text)) return "EUR";
+    if (PLN_RE.test(text)) return "PLN";
+    if (GBP_RE.test(text)) return "GBP";
+  }
+  return "UAH";
+}
+
 export function parseApplePayAmount(raw: unknown): number | null {
   if (typeof raw === "number") {
     const abs = Math.abs(raw);
@@ -2240,9 +2273,24 @@ export function parseApplePayAmount(raw: unknown): number | null {
     return Math.round(abs * 100) / 100;
   }
   if (typeof raw !== "string") return null;
-  let text = raw
-    .normalize("NFKC")
-    .replace(/[\u00a0\u202f\u2007\u200b]/g, " ")
+  let source = raw.normalize("NFKC").replace(/[\u00a0\u202f\u2007\u200b]/g, " ");
+  // If string contains both foreign currency and UAH (e.g. "-20.00 USD (-902.23 UAH)"),
+  // extract the UAH number specifically.
+  if (
+    UAH_RE.test(source) &&
+    (USD_RE.test(source) ||
+      EUR_RE.test(source) ||
+      PLN_RE.test(source) ||
+      GBP_RE.test(source))
+  ) {
+    const uahMatch =
+      source.match(/([-+]?\d[\d\s.,]*)\s*(?:uah|грн|₴)/i) ||
+      source.match(/(?:uah|грн|₴)\s*([-+]?\d[\d\s.,]*)/i);
+    if (uahMatch?.[1]) {
+      source = uahMatch[1];
+    }
+  }
+  let text = source
     .replace(/(?:uah|грн|usd|eur|pln|zł|gbp|₴|\$|€|£)/gi, "")
     .replace(/[^\d.,+\-\s]/g, "")
     .trim();

@@ -27,6 +27,7 @@ import {
   buildBudgetExportJson,
   parseBudgetImportContent,
 } from "../src/lib/budget-transfer";
+import { detectApplePayCurrency } from "../supabase/functions/_shared/budget-categorizer";
 import {
   buildBudgetSankey,
   formatCompactUAH,
@@ -1079,5 +1080,16 @@ describe("budget module", () => {
     expect(partnerVisibleStats.expenseTotal).toBe(950);
     expect(partnerVisibleStats.incomeTotal).toBe(35000);
     expect(partnerVisibleStats.balance).toBe(34050);
+  });
+
+  it("detects foreign Apple Pay currencies and extracts UAH from dual-currency strings", () => {
+    expect(parseApplePayAmount("-20.00 USD (-902.23 UAH)")).toBe(902.23);
+    expect(detectApplePayCurrency("$20.00")).toBe("USD");
+    expect(detectApplePayCurrency("20 USD")).toBe("USD");
+    expect(detectApplePayCurrency("15,50 €")).toBe("EUR");
+    expect(detectApplePayCurrency("100 zł")).toBe("PLN");
+    expect(detectApplePayCurrency("20", "USD")).toBe("USD");
+    expect(detectApplePayCurrency("250 ₴")).toBe("UAH");
+    expect(detectApplePayCurrency("-20.00 USD (-902.23 UAH)")).toBe("UAH");
   });
 });

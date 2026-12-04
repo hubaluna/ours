@@ -1,14 +1,59 @@
 import {
   autoCategorizeMerchant,
+  detectApplePayCurrency,
   isGenericOrEmptyMerchant,
   normalizeMerchantName,
   parseApplePayAmount,
   SKARBO_EXPENSE_CATEGORIES,
   SKARBO_INCOME_CATEGORIES,
+  type ApplePayCurrency,
   type BudgetKind,
   type MerchantRuleLike,
 } from "../_shared/budget-categorizer.ts";
 import { classifyMerchantWithGemini } from "../_shared/gemini.ts";
+
+const FALLBACK_RATES: Record<Exclude<ApplePayCurrency, "UAH">, number> = {
+  USD: 45,
+  EUR: 48,
+  PLN: 11,
+  GBP: 57,
+};
+const CURRENCY_SYMBOLS: Record<Exclude<ApplePayCurrency, "UAH">, string> = {
+  USD: "$",
+  EUR: "€",
+  PLN: "zł",
+  GBP: "£",
+};
+const rateCache = new Map<
+  Exclude<ApplePayCurrency, "UAH">,
+  { rate: number; fetchedAt: number }
+>();
+
+async function fetchNbuRate(
+  currency: Exclude<ApplePayCurrency, "UAH">,
+): Promise<number> {
+  const cached = rateCache.get(currency);
+  if (cached && Date.now() - cached.fetchedAt < 6 * 60 * 60 * 1000) {
+    return cached.rate;
+  }
+  try {
+    const res = await fetch(
+      `https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?valcode=${currency}&json`,
+      { signal: AbortSignal.timeout(5_000) },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as Array<{ rate?: unknown }>;
+      const rate = Number(data?.[0]?.rate);
+      if (Number.isFinite(rate) && rate > 1 && rate < 500) {
+        rateCache.set(currency, { rate, fetchedAt: Date.now() });
+        return rate;
+      }
+    }
+  } catch (err) {
+    console.warn(`[expense-ingest] NBU rate fetch failed for ${currency}:`, err);
+  }
+  return cached?.rate ?? FALLBACK_RATES[currency];
+}
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -310,8 +355,8 @@ export async function handleRequest(request: Request): Promise<Response> {
       body.price ??
       body.ціна ??
       body.value;
-    const amount = parseApplePayAmount(rawAmount);
-    if (amount === null) {
+    const rawNumericAmount = parseApplePayAmount(rawAmount);
+    if (rawNumericAmount === null) {
       console.error("[expense-ingest] 400 Invalid amount:", {
         rawAmount,
         availableKeys: Object.keys(body),
@@ -319,16 +364,34 @@ export async function handleRequest(request: Request): Promise<Response> {
       return jsonResponse({ error: "Invalid amount" }, 400);
     }
 
+    const currency = detectApplePayCurrency(
+      rawAmount,
+      body.currency ?? body.валюта,
+    );
+    let amount = rawNumericAmount;
+    let currencyNoteSuffix = "";
+    if (currency !== "UAH") {
+      const rate = await fetchNbuRate(currency);
+      amount = Math.round(rawNumericAmount * rate * 100) / 100;
+      const sym = CURRENCY_SYMBOLS[currency];
+      currencyNoteSuffix = `${sym}${rawNumericAmount} (курс ${rate.toFixed(2)} ₴)`;
+    }
+
     const cardLabel = String(
       body.card ?? body.картка ?? body.card_label ?? body.account ?? "",
     )
       .trim()
       .slice(0, 60);
-    const note = String(
+    const rawNote = String(
       body.note ?? body.нотатка ?? body.коментар ?? body.comment ?? "",
-    )
-      .trim()
-      .slice(0, 500);
+    ).trim();
+    const note = (
+      currencyNoteSuffix
+        ? rawNote
+          ? `${rawNote} · ${currencyNoteSuffix}`
+          : currencyNoteSuffix
+        : rawNote
+    ).slice(0, 500);
 
     const isManual =
       cardLabel.toLowerCase() === "вручну" ||
