@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { HTTPParser } from "http-parser-js";
 import { resolvePublicUrl } from "./url-safety.ts";
-export const MAX_PAGE_BYTES = 1_500_000;
+export const MAX_PAGE_BYTES = 2_500_000;
 const MAX_WIRE_BYTES = MAX_PAGE_BYTES + 65_536;
 type Connection = {
   read: (buffer: Uint8Array) => Promise<number | null>;
@@ -70,8 +70,14 @@ export async function requestPinnedPage(
       }),
     );
     if (signal.aborted) throw new Error("TIMEOUT");
+    const isMetaSocial = /(?:^|\.)(threads\.com|threads\.net|instagram\.com)$/i.test(
+      url.hostname,
+    );
+    const userAgent = isMetaSocial
+      ? "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+      : "ours/2.1 (https://hubaluna.github.io/ours/; movie and recipe organizer)";
     const request = new TextEncoder().encode(
-      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Encoding: identity\r\nUser-Agent: ours/2.1 (https://hubaluna.github.io/ours/; movie and recipe organizer)\r\nConnection: close\r\n\r\n`,
+      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Encoding: identity\r\nUser-Agent: ${userAgent}\r\nConnection: close\r\n\r\n`,
     );
     for (let offset = 0; offset < request.length;) {
       const written = await connection.write(request.subarray(offset));

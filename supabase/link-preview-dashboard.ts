@@ -661,7 +661,7 @@ export async function resolvePublicUrl(
 // _shared/fetch-page.ts
 import { Buffer } from "node:buffer";
 import { HTTPParser } from "npm:http-parser-js@0.5.10";
-export const MAX_PAGE_BYTES = 1_500_000;
+export const MAX_PAGE_BYTES = 2_500_000;
 const MAX_WIRE_BYTES = MAX_PAGE_BYTES + 65_536;
 type Connection = {
   read: (buffer: Uint8Array) => Promise<number | null>;
@@ -730,8 +730,14 @@ export async function requestPinnedPage(
       }),
     );
     if (signal.aborted) throw new Error("TIMEOUT");
+    const isMetaSocial = /(?:^|\.)(threads\.com|threads\.net|instagram\.com)$/i.test(
+      url.hostname,
+    );
+    const userAgent = isMetaSocial
+      ? "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+      : "ours/2.1 (https://hubaluna.github.io/ours/; movie and recipe organizer)";
     const request = new TextEncoder().encode(
-      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Encoding: identity\r\nUser-Agent: ours/2.1 (https://hubaluna.github.io/ours/; movie and recipe organizer)\r\nConnection: close\r\n\r\n`,
+      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Encoding: identity\r\nUser-Agent: ${userAgent}\r\nConnection: close\r\n\r\n`,
     );
     for (let offset = 0; offset < request.length;) {
       const written = await connection.write(request.subarray(offset));
@@ -2339,8 +2345,14 @@ Deno.serve(
         );
         return {
           ...enriched,
+          title: enriched.metadata_url ? enriched.title : ai.title,
+          movie_query: enriched.movie_query || ai.title,
           year: enriched.year ?? ai.year,
-          description: enriched.description || ai.synopsis_uk || current.description,
+          description:
+            (enriched.metadata_url ? enriched.description : "") ||
+            ai.synopsis_uk ||
+            enriched.description ||
+            current.description,
         };
       };
       const enhanceRecipeWithAi = async (
@@ -2461,6 +2473,13 @@ Deno.serve(
         try {
           const page = await read(url);
           metadata = parseMetadata(page.html, page.url, kind);
+          const isSocialHost =
+            /(?:^|\.)(threads\.com|threads\.net|instagram\.com|youtube\.com|youtu\.be|vimeo\.com|tiktok\.com)$/i.test(
+              new URL(page.url || url).hostname,
+            );
+          if (isSocialHost && hasGeminiKey()) {
+            return enhanceMovieWithAi(metadata, page.url || url);
+          }
           const enriched = await enrichMovie(metadata, read);
           return enhanceMovieWithAi(enriched, page.url || url);
         } catch {

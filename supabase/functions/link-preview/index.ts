@@ -95,8 +95,14 @@ Deno.serve(
         );
         return {
           ...enriched,
+          title: enriched.metadata_url ? enriched.title : ai.title,
+          movie_query: enriched.movie_query || ai.title,
           year: enriched.year ?? ai.year,
-          description: enriched.description || ai.synopsis_uk || current.description,
+          description:
+            (enriched.metadata_url ? enriched.description : "") ||
+            ai.synopsis_uk ||
+            enriched.description ||
+            current.description,
         };
       };
       const enhanceRecipeWithAi = async (
@@ -217,6 +223,13 @@ Deno.serve(
         try {
           const page = await read(url);
           metadata = parseMetadata(page.html, page.url, kind);
+          const isSocialHost =
+            /(?:^|\.)(threads\.com|threads\.net|instagram\.com|youtube\.com|youtu\.be|vimeo\.com|tiktok\.com)$/i.test(
+              new URL(page.url || url).hostname,
+            );
+          if (isSocialHost && hasGeminiKey()) {
+            return enhanceMovieWithAi(metadata, page.url || url);
+          }
           const enriched = await enrichMovie(metadata, read);
           return enhanceMovieWithAi(enriched, page.url || url);
         } catch {
