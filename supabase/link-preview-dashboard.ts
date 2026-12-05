@@ -2092,15 +2092,17 @@ export async function refineMovieWithGemini({
   synopsis_uk: string;
 } | null> {
   const combined = `${title} ${description}`.trim();
-  if (!combined) return null;
+  const hasUrlSlug = Boolean(url && url.trim().length > 10);
+  if (!combined && !hasUrlSlug) return null;
   const prompt = [
-    `Extract the exact movie or TV series referenced by this social post / webpage.`,
+    `Extract the exact movie or TV series referenced by this social post / webpage / URL.`,
     `URL: ${url.slice(0, 400)}`,
     provider ? `Provider: ${provider}` : "",
-    `Raw title: ${title.slice(0, 240)}`,
-    `Raw description: ${description.slice(0, 1000)}`,
+    title ? `Raw title: ${title.slice(0, 240)}` : "",
+    description ? `Raw description: ${description.slice(0, 1000)}` : "",
     `Rules:`,
     `- Strip hashtags, clickbait, review phrases ("огляд", "трейлер", "назва фільму", "part 1", etc.).`,
+    `- If raw title/description are empty (page blocked), decode the URL slug accurately: convert transliterated Ukrainian/Russian words properly (e.g. "svitlotin" -> "Світлотінь"), strip numeric IDs, season suffixes ("1-sezon"), and file extensions.`,
     `- Return the canonical movie/series title (preferably Ukrainian or original English if better known), release year (number or null), and a short 1-2 sentence Ukrainian synopsis (empty string if unsure).`,
     `- If no specific movie or series can be identified, return {"title": "", "year": null, "synopsis_uk": ""}.`,
     `- Return JSON ONLY: {"title": string, "year": number | null, "synopsis_uk": string}`,
@@ -2512,6 +2514,19 @@ Deno.serve(
             }
           }
           if (firstMatched && merged.length === 1) return firstMatched;
+          if (!firstMatched && hasGeminiKey()) {
+            const aiResolved = await enhanceMovieWithAi(
+              {
+                ...metadata,
+                title: guesses[0] || "",
+                year: urlYear,
+              },
+              url,
+            );
+            if (aiResolved.title && aiResolved.title !== (guesses[0] || "")) {
+              return aiResolved;
+            }
+          }
           merged.sort((a, b) => {
             if (preferSeries) {
               const diff =

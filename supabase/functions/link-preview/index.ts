@@ -262,6 +262,19 @@ Deno.serve(
             }
           }
           if (firstMatched && merged.length === 1) return firstMatched;
+          if (!firstMatched && hasGeminiKey()) {
+            const aiResolved = await enhanceMovieWithAi(
+              {
+                ...metadata,
+                title: guesses[0] || "",
+                year: urlYear,
+              },
+              url,
+            );
+            if (aiResolved.title && aiResolved.title !== (guesses[0] || "")) {
+              return aiResolved;
+            }
+          }
           merged.sort((a, b) => {
             if (preferSeries) {
               const diff =
