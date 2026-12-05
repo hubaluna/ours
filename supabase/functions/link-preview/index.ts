@@ -87,6 +87,7 @@ Deno.serve(
           {
             ...current,
             title: ai.title,
+            alternate_title: ai.original_title || current.alternate_title,
             year: current.year ?? ai.year,
             description: current.description || ai.synopsis_uk,
           },

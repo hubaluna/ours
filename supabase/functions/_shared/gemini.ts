@@ -218,6 +218,7 @@ export async function refineMovieWithGemini({
   signal?: AbortSignal;
 }): Promise<{
   title: string;
+  original_title: string;
   year: number | null;
   synopsis_uk: string;
 } | null> {
@@ -233,15 +234,19 @@ export async function refineMovieWithGemini({
     `Rules:`,
     `- Strip hashtags, clickbait, review phrases ("огляд", "трейлер", "назва фільму", "part 1", etc.).`,
     `- If raw title/description are empty (page blocked), decode the URL slug accurately: convert transliterated Ukrainian/Russian words properly (e.g. "svitlotin" -> "Світлотінь"), strip numeric IDs, season suffixes ("1-sezon"), and file extensions.`,
-    `- Return the canonical movie/series title (preferably Ukrainian or original English if better known), release year (number or null), and a short 1-2 sentence Ukrainian synopsis (empty string if unsure).`,
-    `- If no specific movie or series can be identified, return {"title": "", "year": null, "synopsis_uk": ""}.`,
-    `- Return JSON ONLY: {"title": string, "year": number | null, "synopsis_uk": string}`,
+    `- "title": canonical Ukrainian title (or original if no Ukrainian title exists).`,
+    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different show!).`,
+    `- "year": release year (number or null).`,
+    `- "synopsis_uk": short 1-2 sentence Ukrainian synopsis (empty string if unsure).`,
+    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": ""}.`,
+    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string}`,
   ]
     .filter(Boolean)
     .join("\n");
 
   const res = await callGeminiJson<{
     title?: unknown;
+    original_title?: unknown;
     year?: unknown;
     synopsis_uk?: unknown;
   }>({
@@ -257,6 +262,10 @@ export async function refineMovieWithGemini({
       : null;
   return {
     title: res.title.trim().slice(0, 160),
+    original_title:
+      typeof res.original_title === "string"
+        ? res.original_title.trim().slice(0, 160)
+        : "",
     year,
     synopsis_uk:
       typeof res.synopsis_uk === "string"
