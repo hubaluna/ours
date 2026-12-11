@@ -2,9 +2,9 @@ export const MIN_AI_CATEGORY_CONFIDENCE = 0.85;
 
 const GEMINI_API_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
-const DEFAULT_VISION_MODEL = "gemini-3.8-flash";
-const FALLBACK_MODEL = "gemini-flash-lite-latest";
+const DEFAULT_TEXT_MODEL = "gemini-4-hydrogen";
+const DEFAULT_VISION_MODEL = "gemini-4-hydrogen";
+const FALLBACK_MODEL = "gemini-3.5-flash-lite";
 
 export type GeminiCategoryOption = {
   id: string;
@@ -133,7 +133,11 @@ export async function callGeminiJson<T>({
         console.warn(
           `[gemini] HTTP ${response.status} for model ${activeModel}`,
         );
-        if (response.status === 404 || response.status === 503) {
+        if (
+          response.status === 404 ||
+          response.status === 429 ||
+          response.status === 503
+        ) {
           continue;
         }
         return null;
