@@ -2,6 +2,9 @@ import { parseHTML } from "linkedom";
 export type ImportKind = "movie" | "wish" | "recipe";
 export type LinkMetadata = {
   instructions?: string[];
+  base_servings?: number | null;
+  total_time_minutes?: number | null;
+  recipe_category?: "side" | "protein" | "salad" | "main" | null;
   metadata_url?: string;
   alternate_title?: string;
   candidates?: MovieCandidate[];
@@ -60,12 +63,64 @@ function imageValue(value: unknown): string {
   }
   return "";
 }
+export function isBadImageUrl(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  if (!s || s.startsWith("data:")) return true;
+  if (/\.svg(?:$|\?)/i.test(s)) return true;
+  return /(?:^|[/._-])(?:logo|favicon|apple-touch-icon|sprite|placeholder|no[-_]?image|no[-_]?photo|default[-_]?(?:og|share|avatar)|blank|spacer|pixel|1x1|badge)(?:[/._-]|$|\?)/i.test(
+    s,
+  );
+}
+
+export function extractPageText(html: string, maxChars = 4500): string {
+  if (!html || html.length > 2_500_000) return "";
+  try {
+    const { document } = parseHTML(html);
+    for (const el of document.querySelectorAll(
+      "script,style,noscript,svg,iframe,nav,footer,aside,form,button",
+    )) {
+      el.remove();
+    }
+    const root =
+      document.querySelector("article") ||
+      document.querySelector("main") ||
+      document.body;
+    if (!root) return "";
+    return (root.textContent || "")
+      .replace(/[\t\r]+/g, " ")
+      .replace(/[ ]{2,}/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, maxChars);
+  } catch {
+    return "";
+  }
+}
+
+function parsePriceNumber(raw: unknown): number {
+  if (typeof raw === "number") return raw;
+  if (typeof raw !== "string") return NaN;
+  const cleaned = raw
+    .replace(/[\u00a0\u202f\s]/g, "")
+    .replace(/[^\d.,]/g, "");
+  if (!cleaned) return NaN;
+  const normalized =
+    cleaned.includes(",") && cleaned.includes(".")
+      ? cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")
+        ? cleaned.replace(/\./g, "").replace(",", ".")
+        : cleaned.replace(/,/g, "")
+      : cleaned.includes(",")
+        ? cleaned.replace(",", ".")
+        : cleaned;
+  return Number(normalized);
+}
+
 export function parseMetadata(
   html: string,
   source: string,
   kind: ImportKind,
 ): LinkMetadata {
-  if (html.length > 1_500_000) throw new Error("Сторінка завелика.");
+  if (html.length > 2_500_000) throw new Error("Сторінка завелика.");
   const source_url = publicUrl(source);
   if (!source_url) throw new Error("Додайте повне HTTPS-посилання.");
   const { document } = parseHTML(html);
@@ -105,11 +160,22 @@ export function parseMetadata(
     nodes(item.offers).find(
       (o) => o.price !== undefined || o.lowPrice !== undefined,
     ) ?? {};
-  const number = Number(
-    offer.price ?? offer.lowPrice ?? meta("product:price:amount"),
-  );
+  const rawPriceValue =
+    (offer.price ?? offer.lowPrice) ||
+    meta("product:price:amount") ||
+    meta("og:price:amount") ||
+    document.querySelector('[itemprop="price"]')?.getAttribute("content") ||
+    document.querySelector('[itemprop="price"]')?.textContent ||
+    "";
+  const number = parsePriceNumber(rawPriceValue);
   const currency = clean(
-    offer.priceCurrency || meta("product:price:currency"),
+    offer.priceCurrency ||
+      meta("product:price:currency") ||
+      meta("og:price:currency") ||
+      document
+        .querySelector('[itemprop="priceCurrency"]')
+        ?.getAttribute("content") ||
+      "",
     8,
   ).toUpperCase();
   const cleanMovieTitle = (title: string): string => {
@@ -215,13 +281,28 @@ export function parseMetadata(
             .slice(0, 60),
         );
   }
-  const rawImage = (
-    imageValue(item.image || item.thumbnailUrl) ||
-    meta("og:image") ||
-    meta("twitter:image") ||
-    document.querySelector('img[itemprop="image"]')?.getAttribute("src") ||
-    ""
-  ).trim();
+  const imageCandidates = [
+    imageValue(item.image || item.thumbnailUrl),
+    meta("og:image:secure_url"),
+    meta("og:image"),
+    meta("twitter:image"),
+    meta("twitter:image:src"),
+    document.querySelector('link[rel="image_src"]')?.getAttribute("href") || "",
+    document.querySelector('img[itemprop="image"]')?.getAttribute("src") || "",
+    ...Array.from(document.querySelectorAll("article img, main img, img"))
+      .slice(0, 12)
+      .map(
+        (img) =>
+          img.getAttribute("data-src") ||
+          img.getAttribute("data-original") ||
+          img.getAttribute("src") ||
+          "",
+      ),
+  ]
+    .map((candidate) => (candidate ? publicUrl(candidate.trim(), source_url) : ""))
+    .filter(Boolean);
+  const resolvedImageUrl =
+    imageCandidates.find((u) => !isBadImageUrl(u)) || imageCandidates[0] || "";
   const baseTitle =
     quotedTitle?.[1] ||
     (kind === "movie" ? cleanMovieTitle(rawTitle) : rawTitle);
@@ -236,16 +317,15 @@ export function parseMetadata(
       ? { alternate_title }
       : {}),
     description: rawDescription,
-    image_url: rawImage ? publicUrl(rawImage, source_url) : "",
+    image_url: resolvedImageUrl,
     year: year && year >= 1888 && year <= 2200 ? year : null,
     genres,
     price:
       Number.isFinite(number) &&
       number >= 0 &&
       number < 100000000 &&
-      String(offer.price ?? offer.lowPrice ?? meta("product:price:amount")) !==
-        ""
-        ? number
+      String(rawPriceValue).trim() !== ""
+        ? Math.round(number * 100) / 100
         : null,
     currency,
     ingredients,

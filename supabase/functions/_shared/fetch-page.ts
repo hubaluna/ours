@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { gunzipSync, inflateSync } from "node:zlib";
 import { HTTPParser } from "http-parser-js";
 import { resolvePublicUrl } from "./url-safety.ts";
 export const MAX_PAGE_BYTES = 2_500_000;
@@ -77,7 +78,7 @@ export async function requestPinnedPage(
       ? "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
       : "ours/2.1 (https://hubaluna.github.io/ours/; movie and recipe organizer)";
     const request = new TextEncoder().encode(
-      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Encoding: identity\r\nUser-Agent: ${userAgent}\r\nConnection: close\r\n\r\n`,
+      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Language: uk-UA,uk;q=0.9,en-US;q=0.7,en;q=0.6\r\nAccept-Encoding: gzip, identity\r\nUser-Agent: ${userAgent}\r\nConnection: close\r\n\r\n`,
     );
     for (let offset = 0; offset < request.length;) {
       const written = await connection.write(request.subarray(offset));
@@ -88,6 +89,7 @@ export async function requestPinnedPage(
     parser.maxHeaderSize = 32_768;
     let status = 0,
       location = "",
+      contentEncoding = "",
       size = 0,
       done = false;
     const chunks: Buffer[] = [];
@@ -101,6 +103,9 @@ export async function requestPinnedPage(
       for (let i = 0; i < info.headers.length; i += 2)
         headers.set(info.headers[i].toLowerCase(), info.headers[i + 1]);
       location = headers.get("location") || "";
+      contentEncoding = (headers.get("content-encoding") || "")
+        .trim()
+        .toLowerCase();
       if (status >= 300 && status < 400) {
         done = true;
         return 1;
@@ -114,8 +119,8 @@ export async function requestPinnedPage(
         throw new Error("UNREADABLE_PAGE");
       if (
         Number(headers.get("content-length") || 0) > MAX_PAGE_BYTES ||
-        (headers.has("content-encoding") &&
-          headers.get("content-encoding") !== "identity")
+        (contentEncoding &&
+          !["identity", "gzip", "x-gzip", "deflate"].includes(contentEncoding))
       )
         throw new Error("UNSUPPORTED_PAGE");
     };
@@ -142,7 +147,17 @@ export async function requestPinnedPage(
       const parsed = parser.execute(Buffer.from(buffer.subarray(0, count)));
       if (parsed instanceof Error) throw new Error("UNREADABLE_PAGE");
     }
-    return { status, location, body: Buffer.concat(chunks).toString("utf8") };
+    let bodyBuf = Buffer.concat(chunks);
+    if (contentEncoding === "gzip" || contentEncoding === "x-gzip") {
+      bodyBuf = Buffer.from(
+        gunzipSync(bodyBuf, { maxOutputLength: MAX_PAGE_BYTES }),
+      );
+    } else if (contentEncoding === "deflate") {
+      bodyBuf = Buffer.from(
+        inflateSync(bodyBuf, { maxOutputLength: MAX_PAGE_BYTES }),
+      );
+    }
+    return { status, location, body: bodyBuf.toString("utf8") };
   } finally {
     signal.removeEventListener("abort", close);
     close();

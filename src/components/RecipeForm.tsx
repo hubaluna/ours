@@ -42,10 +42,12 @@ export function RecipeForm({
   const seed = recipe ?? initial;
   const [title, setTitle] = useState(seed?.title ?? "");
   const [baseServingsText, setBaseServingsText] = useState(
-    String(recipe?.base_servings ?? 1),
+    String(recipe?.base_servings ?? initial?.base_servings ?? 1),
   );
+  const initialTotalTime =
+    recipe?.total_time_minutes ?? initial?.total_time_minutes ?? null;
   const [totalTimeText, setTotalTimeText] = useState(
-    recipe?.total_time_minutes != null ? String(recipe.total_time_minutes) : "",
+    initialTotalTime != null ? String(initialTotalTime) : "",
   );
   const [ingredientsText, setIngredientsText] = useState(
     seed?.ingredients.join("\n") ?? "",
@@ -170,7 +172,9 @@ export function RecipeForm({
           <Field label="Тип страви">
             <select
               name="category"
-              defaultValue={recipe?.category ?? category ?? "main"}
+              defaultValue={
+                recipe?.category ?? initial?.recipe_category ?? category ?? "main"
+              }
             >
               {Object.entries(courseLabels).map(([key, label]) => (
                 <option key={key} value={key}>

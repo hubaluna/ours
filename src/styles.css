@@ -4653,6 +4653,18 @@ select option {
   object-fit: contain;
   border-radius: 16px;
   background: var(--surface);
+  overflow: hidden;
+}
+.import-preview-image img {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+}
+.import-meta-line {
+  margin: -4px 0 4px;
+  font-size: 13px;
+  color: var(--muted);
 }
 .movie-candidates {
   display: grid;

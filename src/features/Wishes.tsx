@@ -329,7 +329,7 @@ export default function Wishes({
       image_url: r.image_url,
       image_path: null,
       note: r.description,
-      price: r.currency === "UAH" ? r.price : null,
+      price: !r.currency || r.currency === "UAH" ? r.price : null,
       priority: "Просто хочу",
     });
     setImporting(false);

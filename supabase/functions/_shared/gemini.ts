@@ -208,16 +208,97 @@ export async function classifyMerchantWithGemini({
   return { categoryId: picked, confidence: Number(res?.confidence ?? 0) };
 }
 
+export const UKRAINIAN_MOVIE_GENRES = [
+  "Драма",
+  "Комедія",
+  "Трилер",
+  "Детектив",
+  "Кримінал",
+  "Фантастика",
+  "Фентезі",
+  "Бойовик",
+  "Пригоди",
+  "Мелодрама",
+  "Жахи",
+  "Анімація",
+  "Документальний",
+  "Сімейний",
+  "Історичний",
+  "Містика",
+  "Біографія",
+  "Мюзикл",
+  "Вестерн",
+  "Військовий",
+  "Серіал",
+] as const;
+
+const UKRAINIAN_GENRE_MAP = new Map<string, string>(
+  UKRAINIAN_MOVIE_GENRES.map((g) => [g.toLowerCase(), g]),
+);
+
+const ALLOWED_RECIPE_CATEGORIES = new Set([
+  "side",
+  "protein",
+  "salad",
+  "main",
+]);
+
+const ALLOWED_CURRENCIES = new Set(["UAH", "USD", "EUR", "PLN", "GBP"]);
+
+export function normalizeUkrainianGenres(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = String(item ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) continue;
+    const mapped =
+      UKRAINIAN_GENRE_MAP.get(clean.toLowerCase()) ??
+      (clean.length <= 32 ? clean[0].toUpperCase() + clean.slice(1) : "");
+    if (!mapped) continue;
+    const key = mapped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(mapped);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+export function looksUkrainianText(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  const cyrillic = (clean.match(/[а-яіїєґА-ЯІЇЄҐ]/g) || []).length;
+  const latin = (clean.match(/[a-zA-Z]/g) || []).length;
+  if (cyrillic === 0) return false;
+  if (latin > cyrillic * 1.5 && cyrillic < 12) return false;
+  return true;
+}
+
+export function isThinMovieDescription(description: string): boolean {
+  const clean = description.trim();
+  if (clean.length < 45) return true;
+  if (/^(?:Серіал|Фільм|Мультфільм|Мінісеріал)\s*[·•—-]/i.test(clean)) {
+    return true;
+  }
+  if (!looksUkrainianText(clean)) return true;
+  return false;
+}
+
 export async function refineMovieWithGemini({
   url,
   title,
   description,
+  pageText,
   provider,
   signal,
 }: {
   url: string;
   title: string;
   description: string;
+  pageText?: string;
   provider?: string;
   signal?: AbortSignal;
 }): Promise<{
@@ -225,25 +306,28 @@ export async function refineMovieWithGemini({
   original_title: string;
   year: number | null;
   synopsis_uk: string;
+  genres: string[];
 } | null> {
-  const combined = `${title} ${description}`.trim();
+  const combined = `${title} ${description} ${pageText ?? ""}`.trim();
   const hasUrlSlug = Boolean(url && url.trim().length > 10);
   if (!combined && !hasUrlSlug) return null;
   const prompt = [
-    `Extract the exact movie or TV series referenced by this social post / webpage / URL.`,
+    `Identify the exact movie or TV series referenced by this social post / webpage / URL.`,
     `URL: ${url.slice(0, 400)}`,
     provider ? `Provider: ${provider}` : "",
     title ? `Raw title: ${title.slice(0, 240)}` : "",
     description ? `Raw description: ${description.slice(0, 1000)}` : "",
+    pageText ? `Page excerpt:\n${pageText.slice(0, 2200)}` : "",
     `Rules:`,
-    `- Strip hashtags, clickbait, review phrases ("огляд", "трейлер", "назва фільму", "part 1", etc.).`,
+    `- Strip hashtags, clickbait, SEO/streaming phrases ("дивитися онлайн", "огляд", "трейлер", "1 сезон", "назва фільму", "part 1", etc.).`,
     `- If raw title/description are empty (page blocked), decode the URL slug accurately: convert transliterated Ukrainian/Russian words properly (e.g. "svitlotin" -> "Світлотінь"), strip numeric IDs, season suffixes ("1-sezon"), and file extensions.`,
-    `- "title": canonical Ukrainian title (or original if no Ukrainian title exists).`,
-    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different show!).`,
-    `- "year": release year (number or null).`,
-    `- "synopsis_uk": short 1-2 sentence Ukrainian synopsis (empty string if unsure).`,
-    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": ""}.`,
-    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string}`,
+    `- "title": canonical Ukrainian title (or original if no Ukrainian localization exists). Clean, without year or season suffix.`,
+    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different movie/show!).`,
+    `- "year": release year (integer 1900..2035 or null).`,
+    `- "synopsis_uk": concise 2-3 sentence plot synopsis in natural Ukrainian (no spoilers, no cast-only filler; empty string if unsure).`,
+    `- "genres": 2-4 accurate Ukrainian genres chosen from: ${UKRAINIAN_MOVIE_GENRES.join(", ")}.`,
+    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": "", "genres": []}.`,
+    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string, "genres": string[]}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -253,9 +337,10 @@ export async function refineMovieWithGemini({
     original_title?: unknown;
     year?: unknown;
     synopsis_uk?: unknown;
+    genres?: unknown;
   }>({
     prompt,
-    timeoutMs: 8_000,
+    timeoutMs: 9_000,
     signal,
   });
   if (!res || typeof res.title !== "string" || !res.title.trim()) return null;
@@ -273,51 +358,237 @@ export async function refineMovieWithGemini({
     year,
     synopsis_uk:
       typeof res.synopsis_uk === "string"
-        ? res.synopsis_uk.trim().slice(0, 400)
+        ? res.synopsis_uk.trim().slice(0, 460)
         : "",
+    genres: normalizeUkrainianGenres(res.genres),
   };
 }
 
-export async function parseRecipeTextWithGemini({
+export async function polishMovieWithGemini({
   title,
-  text,
+  originalTitle,
+  description,
+  year,
+  genres,
+  url,
+  rawTitle,
+  rawDescription,
   signal,
 }: {
   title: string;
-  text: string;
+  originalTitle?: string;
+  description?: string;
+  year?: number | null;
+  genres?: string[];
+  url?: string;
+  rawTitle?: string;
+  rawDescription?: string;
   signal?: AbortSignal;
 }): Promise<{
   title: string;
-  ingredients: string[];
-  instructions: string[];
-  base_servings: number | null;
-  total_time_minutes: number | null;
+  synopsis_uk: string;
+  genres: string[];
+  year: number | null;
 } | null> {
-  if (!text.trim()) return null;
+  if (!title.trim() && !originalTitle?.trim()) return null;
   const prompt = [
-    `Parse this recipe caption/article into structured Ukrainian JSON.`,
-    title ? `Title hint: ${title.slice(0, 160)}` : "",
-    `Text:\n${text.slice(0, 3500)}`,
+    `Polish and localize this movie/TV series card into clean, natural Ukrainian.`,
+    `Current title: ${title.slice(0, 160)}`,
+    originalTitle ? `Original title: ${originalTitle.slice(0, 160)}` : "",
+    year ? `Year: ${year}` : "",
+    genres?.length ? `Current genres: ${genres.join(", ")}` : "",
+    description ? `Current description: ${description.slice(0, 800)}` : "",
+    rawTitle && rawTitle !== title ? `Source title: ${rawTitle.slice(0, 200)}` : "",
+    rawDescription && rawDescription !== description
+      ? `Source text: ${rawDescription.slice(0, 800)}`
+      : "",
+    url ? `Source URL: ${url.slice(0, 300)}` : "",
     `Rules:`,
-    `- "ingredients": array of clean single-line ingredients with quantities in Ukrainian (e.g. "200 г курячого філе", "2 шт. яйця"). Max 50 items.`,
-    `- "instructions": array of concise step-by-step instructions in Ukrainian (without numbering prefixes). Max 30 items.`,
-    `- "base_servings": integer 1..12 or null.`,
-    `- "total_time_minutes": integer 1..1440 or null.`,
-    `- If the text is not a recipe and has no ingredients, return empty arrays.`,
-    `- Return JSON ONLY: {"title": string, "ingredients": string[], "instructions": string[], "base_servings": number | null, "total_time_minutes": number | null}`,
+    `- "title": clean official Ukrainian title of this exact movie/series (no year, no "1 сезон", no "дивитися онлайн"). Keep original only if no Ukrainian title exists.`,
+    `- "synopsis_uk": concise, engaging 2-3 sentence plot summary in Ukrainian (100-360 chars), no spoilers, no actor-only lines like "Серіал · ...".`,
+    `- "genres": 2-4 accurate Ukrainian genres chosen from: ${UKRAINIAN_MOVIE_GENRES.join(", ")}.`,
+    `- "year": release year (integer 1900..2035 or null). Keep the provided year if accurate.`,
+    `- Never invent details for an unrelated film.`,
+    `- Return JSON ONLY: {"title": string, "synopsis_uk": string, "genres": string[], "year": number | null}`,
   ]
     .filter(Boolean)
     .join("\n");
 
   const res = await callGeminiJson<{
     title?: unknown;
+    synopsis_uk?: unknown;
+    genres?: unknown;
+    year?: unknown;
+  }>({
+    prompt,
+    timeoutMs: 9_000,
+    signal,
+  });
+  if (!res) return null;
+  const parsedYear = Number(res.year);
+  return {
+    title:
+      typeof res.title === "string" && res.title.trim()
+        ? res.title.trim().slice(0, 160)
+        : title.trim().slice(0, 160),
+    synopsis_uk:
+      typeof res.synopsis_uk === "string"
+        ? res.synopsis_uk.trim().slice(0, 460)
+        : "",
+    genres: normalizeUkrainianGenres(res.genres),
+    year:
+      Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2035
+        ? parsedYear
+        : (year ?? null),
+  };
+}
+
+export async function refineWishWithGemini({
+  url,
+  title,
+  description,
+  pageText,
+  rawPrice,
+  rawCurrency,
+  signal,
+}: {
+  url: string;
+  title: string;
+  description: string;
+  pageText?: string;
+  rawPrice?: number | null;
+  rawCurrency?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  title: string;
+  description: string;
+  price: number | null;
+  currency: string;
+} | null> {
+  const hasAnyContent = Boolean(
+    title.trim() || description.trim() || pageText?.trim() || url.trim().length > 12,
+  );
+  if (!hasAnyContent) return null;
+  const prompt = [
+    `Extract a clean Ukrainian wishlist item card from this product/shop/social webpage.`,
+    `URL: ${url.slice(0, 400)}`,
+    title ? `Raw title: ${title.slice(0, 260)}` : "",
+    description ? `Raw description: ${description.slice(0, 900)}` : "",
+    rawPrice != null ? `Detected price: ${rawPrice} ${rawCurrency || ""}`.trim() : "",
+    pageText ? `Page text:\n${pageText.slice(0, 3200)}` : "",
+    `Rules:`,
+    `- "title": concise, clean Ukrainian product name (brand + model + key detail if relevant). Strip SEO junk ("Купити", "ціна", "відгуки", "доставка", "інтернет-магазин", store names like "| ROZETKA", "- Епіцентр", "- Comfy", "- Prom.ua", article codes). If page text is empty (blocked page), infer a clean human-readable name from the URL slug if possible.`,
+    `- "description": short, useful 1-2 sentence Ukrainian summary of what the item is and its key specs/benefits (no delivery/warranty/promo/SEO fluff). Empty string if nothing meaningful is known.`,
+    `- "price": current numeric product price (positive number or null). Prefer active/sale price over crossed-out old price. Keep detected price if consistent.`,
+    `- "currency": ISO code from [UAH, USD, EUR, PLN, GBP] or "" if unknown. Convert "₴", "грн" -> "UAH"; "$" -> "USD"; "€" -> "EUR"; "zł" -> "PLN"; "£" -> "GBP".`,
+    `- Return JSON ONLY: {"title": string, "description": string, "price": number | null, "currency": string}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = await callGeminiJson<{
+    title?: unknown;
+    description?: unknown;
+    price?: unknown;
+    currency?: unknown;
+  }>({
+    prompt,
+    timeoutMs: 9_000,
+    signal,
+  });
+  if (!res) return null;
+  const numericPrice = Number(res.price);
+  const price =
+    res.price !== null &&
+    res.price !== "" &&
+    Number.isFinite(numericPrice) &&
+    numericPrice > 0 &&
+    numericPrice < 50_000_000
+      ? Math.round(numericPrice * 100) / 100
+      : null;
+  const rawCur =
+    typeof res.currency === "string" ? res.currency.trim().toUpperCase() : "";
+  const currency = ALLOWED_CURRENCIES.has(rawCur) ? rawCur : "";
+  return {
+    title:
+      typeof res.title === "string" && res.title.trim()
+        ? res.title.trim().slice(0, 160)
+        : "",
+    description:
+      typeof res.description === "string"
+        ? res.description.trim().slice(0, 420)
+        : "",
+    price,
+    currency,
+  };
+}
+
+export async function parseRecipeTextWithGemini({
+  url,
+  title,
+  text,
+  existingIngredients,
+  existingInstructions,
+  signal,
+}: {
+  url?: string;
+  title: string;
+  text: string;
+  existingIngredients?: string[];
+  existingInstructions?: string[];
+  signal?: AbortSignal;
+}): Promise<{
+  title: string;
+  description: string;
+  ingredients: string[];
+  instructions: string[];
+  base_servings: number | null;
+  total_time_minutes: number | null;
+  recipe_category: "side" | "protein" | "salad" | "main" | null;
+} | null> {
+  const hasPayload = Boolean(
+    text.trim() ||
+      existingIngredients?.length ||
+      existingInstructions?.length,
+  );
+  if (!hasPayload) return null;
+  const prompt = [
+    `Parse, clean, and translate this recipe into structured, natural Ukrainian JSON.`,
+    url ? `URL: ${url.slice(0, 300)}` : "",
+    title ? `Title hint: ${title.slice(0, 180)}` : "",
+    existingIngredients?.length
+      ? `Pre-parsed ingredients:\n${existingIngredients.slice(0, 50).join("\n")}`
+      : "",
+    existingInstructions?.length
+      ? `Pre-parsed instructions:\n${existingInstructions.slice(0, 30).join("\n")}`
+      : "",
+    text.trim() ? `Source text:\n${text.slice(0, 4200)}` : "",
+    `Rules:`,
+    `- Everything MUST be in clean, natural Ukrainian. Translate foreign recipes and convert US/imperial units (cups, oz, lb, tbsp, tsp, °F) to metric ("г", "кг", "мл", "л", "шт.", "ст. л.", "ч. л.", "°C").`,
+    `- "title": short appetizing Ukrainian dish name without blogger names, hashtags, or SEO suffixes ("покроковий рецепт з фото").`,
+    `- "description": 1 short appetizing Ukrainian sentence describing the dish (max 220 chars).`,
+    `- "ingredients": array of clean single-line ingredients with quantities in Ukrainian (e.g. "200 г курячого філе", "2 шт. яйця", "Сіль — за смаком"). Max 50 items.`,
+    `- "instructions": array of clear, concise step-by-step instructions in Ukrainian (without numbering prefixes like "1." or "Крок 1:"). Max 30 items.`,
+    `- "base_servings": integer 1..12 or null.`,
+    `- "total_time_minutes": total cooking + prep time in minutes (integer 1..1440) or null.`,
+    `- "recipe_category": one of "side" (гарнір), "protein" (м'ясо або риба), "salad" (салат), "main" (повноцінна страва/суп/паста/піца/випічка/десерт) or null.`,
+    `- If the text is clearly not a recipe and has no ingredients, return empty arrays.`,
+    `- Return JSON ONLY: {"title": string, "description": string, "ingredients": string[], "instructions": string[], "base_servings": number | null, "total_time_minutes": number | null, "recipe_category": "side" | "protein" | "salad" | "main" | null}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = await callGeminiJson<{
+    title?: unknown;
+    description?: unknown;
     ingredients?: unknown;
     instructions?: unknown;
     base_servings?: unknown;
     total_time_minutes?: unknown;
+    recipe_category?: unknown;
   }>({
     prompt,
-    timeoutMs: 10_000,
+    timeoutMs: 11_000,
     signal,
   });
   if (!res) return null;
@@ -329,18 +600,30 @@ export async function parseRecipeTextWithGemini({
     : [];
   const instructions = Array.isArray(res.instructions)
     ? res.instructions
-        .map((x) => String(x ?? "").trim())
+        .map((x) =>
+          String(x ?? "")
+            .replace(/^\s*(?:крок\s*)?\d+\s*[.):-]\s*/i, "")
+            .trim(),
+        )
         .filter(Boolean)
         .slice(0, 30)
     : [];
   if (!ingredients.length && !instructions.length) return null;
   const servings = Number(res.base_servings);
   const minutes = Number(res.total_time_minutes);
+  const rawCategory =
+    typeof res.recipe_category === "string"
+      ? res.recipe_category.trim().toLowerCase()
+      : "";
   return {
     title:
       typeof res.title === "string" && res.title.trim()
         ? res.title.trim().slice(0, 160)
         : title.slice(0, 160),
+    description:
+      typeof res.description === "string"
+        ? res.description.trim().slice(0, 300)
+        : "",
     ingredients,
     instructions,
     base_servings:
@@ -351,6 +634,9 @@ export async function parseRecipeTextWithGemini({
       Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440
         ? minutes
         : null,
+    recipe_category: ALLOWED_RECIPE_CATEGORIES.has(rawCategory)
+      ? (rawCategory as "side" | "protein" | "salad" | "main")
+      : null,
   };
 }
 

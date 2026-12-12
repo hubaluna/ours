@@ -93,7 +93,7 @@ export function createPreviewHandler({
       )
         return reply(400, { error: "INVALID_URL" });
       const controller = new AbortController(),
-        timer = setTimeout(() => controller.abort(), 20000);
+        timer = setTimeout(() => controller.abort(), 25000);
       try {
         return reply(200, {
           data: await load(

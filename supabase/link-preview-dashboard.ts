@@ -256,6 +256,9 @@ import { parseHTML } from "npm:linkedom@0.18.15";
 export type ImportKind = "movie" | "wish" | "recipe";
 export type LinkMetadata = {
   instructions?: string[];
+  base_servings?: number | null;
+  total_time_minutes?: number | null;
+  recipe_category?: "side" | "protein" | "salad" | "main" | null;
   metadata_url?: string;
   alternate_title?: string;
   candidates?: MovieCandidate[];
@@ -312,12 +315,64 @@ function imageValue(value: unknown): string {
   }
   return "";
 }
+export function isBadImageUrl(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  if (!s || s.startsWith("data:")) return true;
+  if (/\.svg(?:$|\?)/i.test(s)) return true;
+  return /(?:^|[/._-])(?:logo|favicon|apple-touch-icon|sprite|placeholder|no[-_]?image|no[-_]?photo|default[-_]?(?:og|share|avatar)|blank|spacer|pixel|1x1|badge)(?:[/._-]|$|\?)/i.test(
+    s,
+  );
+}
+
+export function extractPageText(html: string, maxChars = 4500): string {
+  if (!html || html.length > 2_500_000) return "";
+  try {
+    const { document } = parseHTML(html);
+    for (const el of document.querySelectorAll(
+      "script,style,noscript,svg,iframe,nav,footer,aside,form,button",
+    )) {
+      el.remove();
+    }
+    const root =
+      document.querySelector("article") ||
+      document.querySelector("main") ||
+      document.body;
+    if (!root) return "";
+    return (root.textContent || "")
+      .replace(/[\t\r]+/g, " ")
+      .replace(/[ ]{2,}/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, maxChars);
+  } catch {
+    return "";
+  }
+}
+
+function parsePriceNumber(raw: unknown): number {
+  if (typeof raw === "number") return raw;
+  if (typeof raw !== "string") return NaN;
+  const cleaned = raw
+    .replace(/[\u00a0\u202f\s]/g, "")
+    .replace(/[^\d.,]/g, "");
+  if (!cleaned) return NaN;
+  const normalized =
+    cleaned.includes(",") && cleaned.includes(".")
+      ? cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")
+        ? cleaned.replace(/\./g, "").replace(",", ".")
+        : cleaned.replace(/,/g, "")
+      : cleaned.includes(",")
+        ? cleaned.replace(",", ".")
+        : cleaned;
+  return Number(normalized);
+}
+
 export function parseMetadata(
   html: string,
   source: string,
   kind: ImportKind,
 ): LinkMetadata {
-  if (html.length > 1_500_000) throw new Error("Сторінка завелика.");
+  if (html.length > 2_500_000) throw new Error("Сторінка завелика.");
   const source_url = publicUrl(source);
   if (!source_url) throw new Error("Додайте повне HTTPS-посилання.");
   const { document } = parseHTML(html);
@@ -357,11 +412,22 @@ export function parseMetadata(
     nodes(item.offers).find(
       (o) => o.price !== undefined || o.lowPrice !== undefined,
     ) ?? {};
-  const number = Number(
-    offer.price ?? offer.lowPrice ?? meta("product:price:amount"),
-  );
+  const rawPriceValue =
+    (offer.price ?? offer.lowPrice) ||
+    meta("product:price:amount") ||
+    meta("og:price:amount") ||
+    document.querySelector('[itemprop="price"]')?.getAttribute("content") ||
+    document.querySelector('[itemprop="price"]')?.textContent ||
+    "";
+  const number = parsePriceNumber(rawPriceValue);
   const currency = clean(
-    offer.priceCurrency || meta("product:price:currency"),
+    offer.priceCurrency ||
+      meta("product:price:currency") ||
+      meta("og:price:currency") ||
+      document
+        .querySelector('[itemprop="priceCurrency"]')
+        ?.getAttribute("content") ||
+      "",
     8,
   ).toUpperCase();
   const cleanMovieTitle = (title: string): string => {
@@ -467,13 +533,28 @@ export function parseMetadata(
             .slice(0, 60),
         );
   }
-  const rawImage = (
-    imageValue(item.image || item.thumbnailUrl) ||
-    meta("og:image") ||
-    meta("twitter:image") ||
-    document.querySelector('img[itemprop="image"]')?.getAttribute("src") ||
-    ""
-  ).trim();
+  const imageCandidates = [
+    imageValue(item.image || item.thumbnailUrl),
+    meta("og:image:secure_url"),
+    meta("og:image"),
+    meta("twitter:image"),
+    meta("twitter:image:src"),
+    document.querySelector('link[rel="image_src"]')?.getAttribute("href") || "",
+    document.querySelector('img[itemprop="image"]')?.getAttribute("src") || "",
+    ...Array.from(document.querySelectorAll("article img, main img, img"))
+      .slice(0, 12)
+      .map(
+        (img) =>
+          img.getAttribute("data-src") ||
+          img.getAttribute("data-original") ||
+          img.getAttribute("src") ||
+          "",
+      ),
+  ]
+    .map((candidate) => (candidate ? publicUrl(candidate.trim(), source_url) : ""))
+    .filter(Boolean);
+  const resolvedImageUrl =
+    imageCandidates.find((u) => !isBadImageUrl(u)) || imageCandidates[0] || "";
   const baseTitle =
     quotedTitle?.[1] ||
     (kind === "movie" ? cleanMovieTitle(rawTitle) : rawTitle);
@@ -488,16 +569,15 @@ export function parseMetadata(
       ? { alternate_title }
       : {}),
     description: rawDescription,
-    image_url: rawImage ? publicUrl(rawImage, source_url) : "",
+    image_url: resolvedImageUrl,
     year: year && year >= 1888 && year <= 2200 ? year : null,
     genres,
     price:
       Number.isFinite(number) &&
       number >= 0 &&
       number < 100000000 &&
-      String(offer.price ?? offer.lowPrice ?? meta("product:price:amount")) !==
-        ""
-        ? number
+      String(rawPriceValue).trim() !== ""
+        ? Math.round(number * 100) / 100
         : null,
     currency,
     ingredients,
@@ -660,6 +740,7 @@ export async function resolvePublicUrl(
 
 // _shared/fetch-page.ts
 import { Buffer } from "node:buffer";
+import { gunzipSync, inflateSync } from "node:zlib";
 import { HTTPParser } from "npm:http-parser-js@0.5.10";
 export const MAX_PAGE_BYTES = 2_500_000;
 const MAX_WIRE_BYTES = MAX_PAGE_BYTES + 65_536;
@@ -737,7 +818,7 @@ export async function requestPinnedPage(
       ? "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
       : "ours/2.1 (https://hubaluna.github.io/ours/; movie and recipe organizer)";
     const request = new TextEncoder().encode(
-      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Encoding: identity\r\nUser-Agent: ${userAgent}\r\nConnection: close\r\n\r\n`,
+      `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html,application/xhtml+xml,application/json\r\nAccept-Language: uk-UA,uk;q=0.9,en-US;q=0.7,en;q=0.6\r\nAccept-Encoding: gzip, identity\r\nUser-Agent: ${userAgent}\r\nConnection: close\r\n\r\n`,
     );
     for (let offset = 0; offset < request.length;) {
       const written = await connection.write(request.subarray(offset));
@@ -748,6 +829,7 @@ export async function requestPinnedPage(
     parser.maxHeaderSize = 32_768;
     let status = 0,
       location = "",
+      contentEncoding = "",
       size = 0,
       done = false;
     const chunks: Buffer[] = [];
@@ -761,6 +843,9 @@ export async function requestPinnedPage(
       for (let i = 0; i < info.headers.length; i += 2)
         headers.set(info.headers[i].toLowerCase(), info.headers[i + 1]);
       location = headers.get("location") || "";
+      contentEncoding = (headers.get("content-encoding") || "")
+        .trim()
+        .toLowerCase();
       if (status >= 300 && status < 400) {
         done = true;
         return 1;
@@ -774,8 +859,8 @@ export async function requestPinnedPage(
         throw new Error("UNREADABLE_PAGE");
       if (
         Number(headers.get("content-length") || 0) > MAX_PAGE_BYTES ||
-        (headers.has("content-encoding") &&
-          headers.get("content-encoding") !== "identity")
+        (contentEncoding &&
+          !["identity", "gzip", "x-gzip", "deflate"].includes(contentEncoding))
       )
         throw new Error("UNSUPPORTED_PAGE");
     };
@@ -802,7 +887,17 @@ export async function requestPinnedPage(
       const parsed = parser.execute(Buffer.from(buffer.subarray(0, count)));
       if (parsed instanceof Error) throw new Error("UNREADABLE_PAGE");
     }
-    return { status, location, body: Buffer.concat(chunks).toString("utf8") };
+    let bodyBuf = Buffer.concat(chunks);
+    if (contentEncoding === "gzip" || contentEncoding === "x-gzip") {
+      bodyBuf = Buffer.from(
+        gunzipSync(bodyBuf, { maxOutputLength: MAX_PAGE_BYTES }),
+      );
+    } else if (contentEncoding === "deflate") {
+      bodyBuf = Buffer.from(
+        inflateSync(bodyBuf, { maxOutputLength: MAX_PAGE_BYTES }),
+      );
+    }
+    return { status, location, body: bodyBuf.toString("utf8") };
   } finally {
     signal.removeEventListener("abort", close);
     close();
@@ -944,7 +1039,7 @@ export function createPreviewHandler({
       )
         return reply(400, { error: "INVALID_URL" });
       const controller = new AbortController(),
-        timer = setTimeout(() => controller.abort(), 20000);
+        timer = setTimeout(() => controller.abort(), 25000);
       try {
         return reply(200, {
           data: await load(
@@ -2193,16 +2288,97 @@ export async function classifyMerchantWithGemini({
   return { categoryId: picked, confidence: Number(res?.confidence ?? 0) };
 }
 
+export const UKRAINIAN_MOVIE_GENRES = [
+  "Драма",
+  "Комедія",
+  "Трилер",
+  "Детектив",
+  "Кримінал",
+  "Фантастика",
+  "Фентезі",
+  "Бойовик",
+  "Пригоди",
+  "Мелодрама",
+  "Жахи",
+  "Анімація",
+  "Документальний",
+  "Сімейний",
+  "Історичний",
+  "Містика",
+  "Біографія",
+  "Мюзикл",
+  "Вестерн",
+  "Військовий",
+  "Серіал",
+] as const;
+
+const UKRAINIAN_GENRE_MAP = new Map<string, string>(
+  UKRAINIAN_MOVIE_GENRES.map((g) => [g.toLowerCase(), g]),
+);
+
+const ALLOWED_RECIPE_CATEGORIES = new Set([
+  "side",
+  "protein",
+  "salad",
+  "main",
+]);
+
+const ALLOWED_CURRENCIES = new Set(["UAH", "USD", "EUR", "PLN", "GBP"]);
+
+export function normalizeUkrainianGenres(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = String(item ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) continue;
+    const mapped =
+      UKRAINIAN_GENRE_MAP.get(clean.toLowerCase()) ??
+      (clean.length <= 32 ? clean[0].toUpperCase() + clean.slice(1) : "");
+    if (!mapped) continue;
+    const key = mapped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(mapped);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+export function looksUkrainianText(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  const cyrillic = (clean.match(/[а-яіїєґА-ЯІЇЄҐ]/g) || []).length;
+  const latin = (clean.match(/[a-zA-Z]/g) || []).length;
+  if (cyrillic === 0) return false;
+  if (latin > cyrillic * 1.5 && cyrillic < 12) return false;
+  return true;
+}
+
+export function isThinMovieDescription(description: string): boolean {
+  const clean = description.trim();
+  if (clean.length < 45) return true;
+  if (/^(?:Серіал|Фільм|Мультфільм|Мінісеріал)\s*[·•—-]/i.test(clean)) {
+    return true;
+  }
+  if (!looksUkrainianText(clean)) return true;
+  return false;
+}
+
 export async function refineMovieWithGemini({
   url,
   title,
   description,
+  pageText,
   provider,
   signal,
 }: {
   url: string;
   title: string;
   description: string;
+  pageText?: string;
   provider?: string;
   signal?: AbortSignal;
 }): Promise<{
@@ -2210,25 +2386,28 @@ export async function refineMovieWithGemini({
   original_title: string;
   year: number | null;
   synopsis_uk: string;
+  genres: string[];
 } | null> {
-  const combined = `${title} ${description}`.trim();
+  const combined = `${title} ${description} ${pageText ?? ""}`.trim();
   const hasUrlSlug = Boolean(url && url.trim().length > 10);
   if (!combined && !hasUrlSlug) return null;
   const prompt = [
-    `Extract the exact movie or TV series referenced by this social post / webpage / URL.`,
+    `Identify the exact movie or TV series referenced by this social post / webpage / URL.`,
     `URL: ${url.slice(0, 400)}`,
     provider ? `Provider: ${provider}` : "",
     title ? `Raw title: ${title.slice(0, 240)}` : "",
     description ? `Raw description: ${description.slice(0, 1000)}` : "",
+    pageText ? `Page excerpt:\n${pageText.slice(0, 2200)}` : "",
     `Rules:`,
-    `- Strip hashtags, clickbait, review phrases ("огляд", "трейлер", "назва фільму", "part 1", etc.).`,
+    `- Strip hashtags, clickbait, SEO/streaming phrases ("дивитися онлайн", "огляд", "трейлер", "1 сезон", "назва фільму", "part 1", etc.).`,
     `- If raw title/description are empty (page blocked), decode the URL slug accurately: convert transliterated Ukrainian/Russian words properly (e.g. "svitlotin" -> "Світлотінь"), strip numeric IDs, season suffixes ("1-sezon"), and file extensions.`,
-    `- "title": canonical Ukrainian title (or original if no Ukrainian title exists).`,
-    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different show!).`,
-    `- "year": release year (number or null).`,
-    `- "synopsis_uk": short 1-2 sentence Ukrainian synopsis (empty string if unsure).`,
-    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": ""}.`,
-    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string}`,
+    `- "title": canonical Ukrainian title (or original if no Ukrainian localization exists). Clean, without year or season suffix.`,
+    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different movie/show!).`,
+    `- "year": release year (integer 1900..2035 or null).`,
+    `- "synopsis_uk": concise 2-3 sentence plot synopsis in natural Ukrainian (no spoilers, no cast-only filler; empty string if unsure).`,
+    `- "genres": 2-4 accurate Ukrainian genres chosen from: ${UKRAINIAN_MOVIE_GENRES.join(", ")}.`,
+    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": "", "genres": []}.`,
+    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string, "genres": string[]}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -2238,9 +2417,10 @@ export async function refineMovieWithGemini({
     original_title?: unknown;
     year?: unknown;
     synopsis_uk?: unknown;
+    genres?: unknown;
   }>({
     prompt,
-    timeoutMs: 8_000,
+    timeoutMs: 9_000,
     signal,
   });
   if (!res || typeof res.title !== "string" || !res.title.trim()) return null;
@@ -2258,51 +2438,237 @@ export async function refineMovieWithGemini({
     year,
     synopsis_uk:
       typeof res.synopsis_uk === "string"
-        ? res.synopsis_uk.trim().slice(0, 400)
+        ? res.synopsis_uk.trim().slice(0, 460)
         : "",
+    genres: normalizeUkrainianGenres(res.genres),
   };
 }
 
-export async function parseRecipeTextWithGemini({
+export async function polishMovieWithGemini({
   title,
-  text,
+  originalTitle,
+  description,
+  year,
+  genres,
+  url,
+  rawTitle,
+  rawDescription,
   signal,
 }: {
   title: string;
-  text: string;
+  originalTitle?: string;
+  description?: string;
+  year?: number | null;
+  genres?: string[];
+  url?: string;
+  rawTitle?: string;
+  rawDescription?: string;
   signal?: AbortSignal;
 }): Promise<{
   title: string;
-  ingredients: string[];
-  instructions: string[];
-  base_servings: number | null;
-  total_time_minutes: number | null;
+  synopsis_uk: string;
+  genres: string[];
+  year: number | null;
 } | null> {
-  if (!text.trim()) return null;
+  if (!title.trim() && !originalTitle?.trim()) return null;
   const prompt = [
-    `Parse this recipe caption/article into structured Ukrainian JSON.`,
-    title ? `Title hint: ${title.slice(0, 160)}` : "",
-    `Text:\n${text.slice(0, 3500)}`,
+    `Polish and localize this movie/TV series card into clean, natural Ukrainian.`,
+    `Current title: ${title.slice(0, 160)}`,
+    originalTitle ? `Original title: ${originalTitle.slice(0, 160)}` : "",
+    year ? `Year: ${year}` : "",
+    genres?.length ? `Current genres: ${genres.join(", ")}` : "",
+    description ? `Current description: ${description.slice(0, 800)}` : "",
+    rawTitle && rawTitle !== title ? `Source title: ${rawTitle.slice(0, 200)}` : "",
+    rawDescription && rawDescription !== description
+      ? `Source text: ${rawDescription.slice(0, 800)}`
+      : "",
+    url ? `Source URL: ${url.slice(0, 300)}` : "",
     `Rules:`,
-    `- "ingredients": array of clean single-line ingredients with quantities in Ukrainian (e.g. "200 г курячого філе", "2 шт. яйця"). Max 50 items.`,
-    `- "instructions": array of concise step-by-step instructions in Ukrainian (without numbering prefixes). Max 30 items.`,
-    `- "base_servings": integer 1..12 or null.`,
-    `- "total_time_minutes": integer 1..1440 or null.`,
-    `- If the text is not a recipe and has no ingredients, return empty arrays.`,
-    `- Return JSON ONLY: {"title": string, "ingredients": string[], "instructions": string[], "base_servings": number | null, "total_time_minutes": number | null}`,
+    `- "title": clean official Ukrainian title of this exact movie/series (no year, no "1 сезон", no "дивитися онлайн"). Keep original only if no Ukrainian title exists.`,
+    `- "synopsis_uk": concise, engaging 2-3 sentence plot summary in Ukrainian (100-360 chars), no spoilers, no actor-only lines like "Серіал · ...".`,
+    `- "genres": 2-4 accurate Ukrainian genres chosen from: ${UKRAINIAN_MOVIE_GENRES.join(", ")}.`,
+    `- "year": release year (integer 1900..2035 or null). Keep the provided year if accurate.`,
+    `- Never invent details for an unrelated film.`,
+    `- Return JSON ONLY: {"title": string, "synopsis_uk": string, "genres": string[], "year": number | null}`,
   ]
     .filter(Boolean)
     .join("\n");
 
   const res = await callGeminiJson<{
     title?: unknown;
+    synopsis_uk?: unknown;
+    genres?: unknown;
+    year?: unknown;
+  }>({
+    prompt,
+    timeoutMs: 9_000,
+    signal,
+  });
+  if (!res) return null;
+  const parsedYear = Number(res.year);
+  return {
+    title:
+      typeof res.title === "string" && res.title.trim()
+        ? res.title.trim().slice(0, 160)
+        : title.trim().slice(0, 160),
+    synopsis_uk:
+      typeof res.synopsis_uk === "string"
+        ? res.synopsis_uk.trim().slice(0, 460)
+        : "",
+    genres: normalizeUkrainianGenres(res.genres),
+    year:
+      Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2035
+        ? parsedYear
+        : (year ?? null),
+  };
+}
+
+export async function refineWishWithGemini({
+  url,
+  title,
+  description,
+  pageText,
+  rawPrice,
+  rawCurrency,
+  signal,
+}: {
+  url: string;
+  title: string;
+  description: string;
+  pageText?: string;
+  rawPrice?: number | null;
+  rawCurrency?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  title: string;
+  description: string;
+  price: number | null;
+  currency: string;
+} | null> {
+  const hasAnyContent = Boolean(
+    title.trim() || description.trim() || pageText?.trim() || url.trim().length > 12,
+  );
+  if (!hasAnyContent) return null;
+  const prompt = [
+    `Extract a clean Ukrainian wishlist item card from this product/shop/social webpage.`,
+    `URL: ${url.slice(0, 400)}`,
+    title ? `Raw title: ${title.slice(0, 260)}` : "",
+    description ? `Raw description: ${description.slice(0, 900)}` : "",
+    rawPrice != null ? `Detected price: ${rawPrice} ${rawCurrency || ""}`.trim() : "",
+    pageText ? `Page text:\n${pageText.slice(0, 3200)}` : "",
+    `Rules:`,
+    `- "title": concise, clean Ukrainian product name (brand + model + key detail if relevant). Strip SEO junk ("Купити", "ціна", "відгуки", "доставка", "інтернет-магазин", store names like "| ROZETKA", "- Епіцентр", "- Comfy", "- Prom.ua", article codes). If page text is empty (blocked page), infer a clean human-readable name from the URL slug if possible.`,
+    `- "description": short, useful 1-2 sentence Ukrainian summary of what the item is and its key specs/benefits (no delivery/warranty/promo/SEO fluff). Empty string if nothing meaningful is known.`,
+    `- "price": current numeric product price (positive number or null). Prefer active/sale price over crossed-out old price. Keep detected price if consistent.`,
+    `- "currency": ISO code from [UAH, USD, EUR, PLN, GBP] or "" if unknown. Convert "₴", "грн" -> "UAH"; "$" -> "USD"; "€" -> "EUR"; "zł" -> "PLN"; "£" -> "GBP".`,
+    `- Return JSON ONLY: {"title": string, "description": string, "price": number | null, "currency": string}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = await callGeminiJson<{
+    title?: unknown;
+    description?: unknown;
+    price?: unknown;
+    currency?: unknown;
+  }>({
+    prompt,
+    timeoutMs: 9_000,
+    signal,
+  });
+  if (!res) return null;
+  const numericPrice = Number(res.price);
+  const price =
+    res.price !== null &&
+    res.price !== "" &&
+    Number.isFinite(numericPrice) &&
+    numericPrice > 0 &&
+    numericPrice < 50_000_000
+      ? Math.round(numericPrice * 100) / 100
+      : null;
+  const rawCur =
+    typeof res.currency === "string" ? res.currency.trim().toUpperCase() : "";
+  const currency = ALLOWED_CURRENCIES.has(rawCur) ? rawCur : "";
+  return {
+    title:
+      typeof res.title === "string" && res.title.trim()
+        ? res.title.trim().slice(0, 160)
+        : "",
+    description:
+      typeof res.description === "string"
+        ? res.description.trim().slice(0, 420)
+        : "",
+    price,
+    currency,
+  };
+}
+
+export async function parseRecipeTextWithGemini({
+  url,
+  title,
+  text,
+  existingIngredients,
+  existingInstructions,
+  signal,
+}: {
+  url?: string;
+  title: string;
+  text: string;
+  existingIngredients?: string[];
+  existingInstructions?: string[];
+  signal?: AbortSignal;
+}): Promise<{
+  title: string;
+  description: string;
+  ingredients: string[];
+  instructions: string[];
+  base_servings: number | null;
+  total_time_minutes: number | null;
+  recipe_category: "side" | "protein" | "salad" | "main" | null;
+} | null> {
+  const hasPayload = Boolean(
+    text.trim() ||
+      existingIngredients?.length ||
+      existingInstructions?.length,
+  );
+  if (!hasPayload) return null;
+  const prompt = [
+    `Parse, clean, and translate this recipe into structured, natural Ukrainian JSON.`,
+    url ? `URL: ${url.slice(0, 300)}` : "",
+    title ? `Title hint: ${title.slice(0, 180)}` : "",
+    existingIngredients?.length
+      ? `Pre-parsed ingredients:\n${existingIngredients.slice(0, 50).join("\n")}`
+      : "",
+    existingInstructions?.length
+      ? `Pre-parsed instructions:\n${existingInstructions.slice(0, 30).join("\n")}`
+      : "",
+    text.trim() ? `Source text:\n${text.slice(0, 4200)}` : "",
+    `Rules:`,
+    `- Everything MUST be in clean, natural Ukrainian. Translate foreign recipes and convert US/imperial units (cups, oz, lb, tbsp, tsp, °F) to metric ("г", "кг", "мл", "л", "шт.", "ст. л.", "ч. л.", "°C").`,
+    `- "title": short appetizing Ukrainian dish name without blogger names, hashtags, or SEO suffixes ("покроковий рецепт з фото").`,
+    `- "description": 1 short appetizing Ukrainian sentence describing the dish (max 220 chars).`,
+    `- "ingredients": array of clean single-line ingredients with quantities in Ukrainian (e.g. "200 г курячого філе", "2 шт. яйця", "Сіль — за смаком"). Max 50 items.`,
+    `- "instructions": array of clear, concise step-by-step instructions in Ukrainian (without numbering prefixes like "1." or "Крок 1:"). Max 30 items.`,
+    `- "base_servings": integer 1..12 or null.`,
+    `- "total_time_minutes": total cooking + prep time in minutes (integer 1..1440) or null.`,
+    `- "recipe_category": one of "side" (гарнір), "protein" (м'ясо або риба), "salad" (салат), "main" (повноцінна страва/суп/паста/піца/випічка/десерт) or null.`,
+    `- If the text is clearly not a recipe and has no ingredients, return empty arrays.`,
+    `- Return JSON ONLY: {"title": string, "description": string, "ingredients": string[], "instructions": string[], "base_servings": number | null, "total_time_minutes": number | null, "recipe_category": "side" | "protein" | "salad" | "main" | null}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = await callGeminiJson<{
+    title?: unknown;
+    description?: unknown;
     ingredients?: unknown;
     instructions?: unknown;
     base_servings?: unknown;
     total_time_minutes?: unknown;
+    recipe_category?: unknown;
   }>({
     prompt,
-    timeoutMs: 10_000,
+    timeoutMs: 11_000,
     signal,
   });
   if (!res) return null;
@@ -2314,18 +2680,30 @@ export async function parseRecipeTextWithGemini({
     : [];
   const instructions = Array.isArray(res.instructions)
     ? res.instructions
-        .map((x) => String(x ?? "").trim())
+        .map((x) =>
+          String(x ?? "")
+            .replace(/^\s*(?:крок\s*)?\d+\s*[.):-]\s*/i, "")
+            .trim(),
+        )
         .filter(Boolean)
         .slice(0, 30)
     : [];
   if (!ingredients.length && !instructions.length) return null;
   const servings = Number(res.base_servings);
   const minutes = Number(res.total_time_minutes);
+  const rawCategory =
+    typeof res.recipe_category === "string"
+      ? res.recipe_category.trim().toLowerCase()
+      : "";
   return {
     title:
       typeof res.title === "string" && res.title.trim()
         ? res.title.trim().slice(0, 160)
         : title.slice(0, 160),
+    description:
+      typeof res.description === "string"
+        ? res.description.trim().slice(0, 300)
+        : "",
     ingredients,
     instructions,
     base_servings:
@@ -2336,6 +2714,9 @@ export async function parseRecipeTextWithGemini({
       Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440
         ? minutes
         : null,
+    recipe_category: ALLOWED_RECIPE_CATEGORIES.has(rawCategory)
+      ? (rawCategory as "side" | "protein" | "salad" | "main")
+      : null,
   };
 }
 
@@ -2402,6 +2783,65 @@ export async function identifyPlantWithGemini({
 
 // link-preview/index.ts
 import { createClient } from "npm:@supabase/supabase-js@2.119.0";
+const NBU_FALLBACK_RATES: Record<string, number> = {
+  USD: 41.5,
+  EUR: 45.0,
+  PLN: 10.5,
+  GBP: 52.5,
+};
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: "$",
+  EUR: "€",
+  PLN: "zł",
+  GBP: "£",
+};
+const nbuRateCache = new Map<string, { rate: number; fetchedAt: number }>();
+const NBU_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+async function fetchNbuRate(
+  currency: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const code = currency.toUpperCase();
+  if (code === "UAH") return 1;
+  const cached = nbuRateCache.get(code);
+  if (cached && Date.now() - cached.fetchedAt < NBU_CACHE_TTL_MS) {
+    return cached.rate;
+  }
+  try {
+    const timeoutSignal = AbortSignal.timeout(3500);
+    const combined =
+      signal && "any" in AbortSignal
+        ? AbortSignal.any([signal, timeoutSignal])
+        : timeoutSignal;
+    const res = await fetch(
+      `https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?valcode=${encodeURIComponent(code)}&json`,
+      { signal: combined },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as Array<{ rate?: number }>;
+      const rate = Number(data?.[0]?.rate);
+      if (Number.isFinite(rate) && rate > 0) {
+        nbuRateCache.set(code, { rate, fetchedAt: Date.now() });
+        return rate;
+      }
+    }
+  } catch {
+    /* Fall back to approximate rate. */
+  }
+  return NBU_FALLBACK_RATES[code] ?? null;
+}
+
+const cleanPreviewImage = (raw: string): string => {
+  const safe = publicUrl(raw || "");
+  return safe && !isBadImageUrl(safe) ? safe : "";
+};
+
+const hasMessyMovieTitle = (title: string): boolean =>
+  /(?:дивитися|дивитись|смотреть)\s+онлайн|онлайн\s+українською|\b(?:\d+\s*сезон|season\s*\d+)\b|[|•]/i.test(
+    title,
+  );
+
 const origins = (
   Deno.env.get("ALLOWED_ORIGINS") || "https://hubaluna.github.io"
 )
@@ -2447,22 +2887,87 @@ Deno.serve(
         );
       };
       const read = (target: string) => fetchPublicPage(target, resolve, signal);
-      const enhanceMovieWithAi = async (
-        current: typeof metadata,
+
+      const polishMovieFinal = async (
+        current: LinkMetadata,
         rawUrl: string,
-      ) => {
-        if (!hasGeminiKey()) return current;
-        if (current.metadata_url && current.description && current.year) {
-          return current;
+        rawSeed?: { title?: string; description?: string },
+      ): Promise<LinkMetadata> => {
+        const sanitized: LinkMetadata = {
+          ...current,
+          image_url: cleanPreviewImage(current.image_url),
+        };
+        if (!hasGeminiKey() || !sanitized.title.trim()) return sanitized;
+        const needsTitleUk =
+          !looksUkrainianText(sanitized.title) ||
+          hasMessyMovieTitle(sanitized.title);
+        const needsDescUk = isThinMovieDescription(sanitized.description);
+        const needsGenresUk =
+          sanitized.genres.length === 0 ||
+          sanitized.genres.some((g) => !looksUkrainianText(g));
+        const needsYear = !sanitized.year;
+        if (!needsTitleUk && !needsDescUk && !needsGenresUk && !needsYear) {
+          return sanitized;
+        }
+        const polished = await polishMovieWithGemini({
+          title: sanitized.title,
+          originalTitle: sanitized.alternate_title,
+          description: sanitized.description,
+          year: sanitized.year,
+          genres: sanitized.genres,
+          url: rawUrl,
+          rawTitle: rawSeed?.title,
+          rawDescription: rawSeed?.description,
+          signal,
+        });
+        if (!polished) return sanitized;
+        return {
+          ...sanitized,
+          title: polished.title || sanitized.title,
+          movie_query: sanitized.movie_query || polished.title || sanitized.title,
+          year: sanitized.year ?? polished.year,
+          description:
+            needsDescUk && polished.synopsis_uk
+              ? polished.synopsis_uk
+              : sanitized.description || polished.synopsis_uk,
+          genres:
+            needsGenresUk && polished.genres.length
+              ? polished.genres
+              : sanitized.genres.length
+                ? sanitized.genres
+                : polished.genres,
+        };
+      };
+
+      const enhanceMovieWithAi = async (
+        current: LinkMetadata,
+        rawUrl: string,
+        pageText?: string,
+      ): Promise<LinkMetadata> => {
+        if (!hasGeminiKey()) {
+          return {
+            ...current,
+            image_url: cleanPreviewImage(current.image_url),
+          };
+        }
+        const needsLookup =
+          !current.metadata_url ||
+          !cleanPreviewImage(current.image_url) ||
+          hasMessyMovieTitle(current.title);
+        if (!needsLookup) {
+          return polishMovieFinal(current, rawUrl);
         }
         const ai = await refineMovieWithGemini({
           url: rawUrl,
           title: current.title,
           description: current.description,
+          pageText,
           provider: current.provider,
           signal,
         });
-        if (!ai?.title) return current;
+        if (!ai?.title) {
+          return polishMovieFinal(current, rawUrl);
+        }
         const enriched = await enrichMovie(
           {
             ...current,
@@ -2470,48 +2975,184 @@ Deno.serve(
             alternate_title: ai.original_title || current.alternate_title,
             year: current.year ?? ai.year,
             description: current.description || ai.synopsis_uk,
+            genres: current.genres.length ? current.genres : ai.genres,
           },
           read,
           ai.title,
         );
-        return {
+        const merged: LinkMetadata = {
           ...enriched,
-          title: enriched.metadata_url ? enriched.title : ai.title,
+          title:
+            enriched.metadata_url && looksUkrainianText(enriched.title)
+              ? enriched.title
+              : ai.title,
+          alternate_title:
+            ai.original_title ||
+            enriched.alternate_title ||
+            current.alternate_title,
           movie_query: enriched.movie_query || ai.title,
           year: enriched.year ?? ai.year,
+          image_url:
+            cleanPreviewImage(enriched.image_url) ||
+            cleanPreviewImage(current.image_url),
           description:
-            (enriched.metadata_url ? enriched.description : "") ||
+            (!isThinMovieDescription(enriched.description)
+              ? enriched.description
+              : "") ||
             ai.synopsis_uk ||
             enriched.description ||
             current.description,
+          genres:
+            enriched.genres.length &&
+            enriched.genres.every((g) => looksUkrainianText(g))
+              ? enriched.genres
+              : ai.genres.length
+                ? ai.genres
+                : enriched.genres,
         };
-      };
-      const enhanceRecipeWithAi = async (
-        current: typeof metadata,
-        rawText?: string,
-      ) => {
-        if (!hasGeminiKey() || current.ingredients.length > 0) return current;
-        const sourceText = (rawText || current.description || current.title).trim();
-        if (sourceText.length < 15) return current;
-        const ai = await parseRecipeTextWithGemini({
+        return polishMovieFinal(merged, rawUrl, {
           title: current.title,
+          description: current.description,
+        });
+      };
+
+      const enhanceWishWithAi = async (
+        current: LinkMetadata,
+        rawUrl: string,
+        pageText?: string,
+      ): Promise<LinkMetadata> => {
+        let next: LinkMetadata = {
+          ...current,
+          image_url: cleanPreviewImage(current.image_url),
+        };
+        if (hasGeminiKey()) {
+          const ai = await refineWishWithGemini({
+            url: rawUrl,
+            title: next.title,
+            description: next.description,
+            pageText,
+            rawPrice: next.price,
+            rawCurrency: next.currency,
+            signal,
+          });
+          if (ai) {
+            next = {
+              ...next,
+              title: ai.title || next.title,
+              description: ai.description || next.description,
+              price: ai.price ?? next.price,
+              currency: ai.currency || next.currency,
+            };
+          }
+        }
+        if (next.price !== null) {
+          const cur = (next.currency || "").toUpperCase();
+          if (cur && cur !== "UAH") {
+            const rate = await fetchNbuRate(cur, signal);
+            if (rate) {
+              const converted = Math.round(next.price * rate);
+              const sym = CURRENCY_SYMBOLS[cur] ?? cur;
+              const note =
+                sym === "$" || sym === "€" || sym === "£"
+                  ? `${sym}${next.price}`
+                  : `${next.price} ${sym}`;
+              const desc = next.description.includes(note)
+                ? next.description
+                : [next.description, `Орієнтовна ціна: ${note}`]
+                    .filter(Boolean)
+                    .join(" · ");
+              next = {
+                ...next,
+                price: converted,
+                currency: "UAH",
+                description: desc.slice(0, 500),
+              };
+            }
+          } else if (!cur) {
+            let isUaHost = false;
+            try {
+              isUaHost = new URL(rawUrl).hostname.toLowerCase().endsWith(".ua");
+            } catch {
+              /* ignore invalid URL */
+            }
+            if (isUaHost || looksUkrainianText(`${next.title} ${next.description}`)) {
+              next = { ...next, currency: "UAH" };
+            }
+          }
+        }
+        return next;
+      };
+
+      const enhanceRecipeWithAi = async (
+        current: LinkMetadata,
+        rawUrl: string,
+        pageText?: string,
+      ): Promise<LinkMetadata> => {
+        const sanitized: LinkMetadata = {
+          ...current,
+          image_url: cleanPreviewImage(current.image_url),
+        };
+        if (!hasGeminiKey()) return sanitized;
+        const sourceText = (
+          pageText ||
+          sanitized.description ||
+          sanitized.title
+        ).trim();
+        const existingIngredients = sanitized.ingredients || [];
+        const existingInstructions = sanitized.instructions || [];
+        const sampleText = [
+          sanitized.title,
+          ...existingIngredients.slice(0, 4),
+          ...existingInstructions.slice(0, 2),
+        ].join(" ");
+        const needsAi =
+          existingIngredients.length === 0 ||
+          existingInstructions.length === 0 ||
+          !looksUkrainianText(sampleText) ||
+          !sanitized.recipe_category ||
+          sanitized.title.length > 65 ||
+          /[#|•]/.test(sanitized.title);
+        if (!needsAi) return sanitized;
+        if (
+          sourceText.length < 15 &&
+          !existingIngredients.length &&
+          !existingInstructions.length
+        ) {
+          return sanitized;
+        }
+        const ai = await parseRecipeTextWithGemini({
+          url: rawUrl,
+          title: sanitized.title,
           text: sourceText,
+          existingIngredients,
+          existingInstructions,
           signal,
         });
-        if (!ai || !ai.ingredients.length) return current;
+        if (!ai) return sanitized;
         return {
-          ...current,
-          title: ai.title || current.title,
-          ingredients: ai.ingredients,
-          description: ai.instructions.length
-            ? ai.instructions.join("\n")
-            : current.description,
+          ...sanitized,
+          title: ai.title || sanitized.title,
+          description: ai.description || sanitized.description,
+          ingredients: ai.ingredients.length
+            ? ai.ingredients
+            : sanitized.ingredients,
+          instructions: ai.instructions.length
+            ? ai.instructions
+            : sanitized.instructions,
+          base_servings: ai.base_servings ?? sanitized.base_servings ?? null,
+          total_time_minutes:
+            ai.total_time_minutes ?? sanitized.total_time_minutes ?? null,
+          recipe_category:
+            ai.recipe_category ?? sanitized.recipe_category ?? null,
         };
       };
+
       const host = new URL(url).hostname;
       let metadata = parseMetadata("<html></html>", url, kind);
-      if (kind === "movie" && query?.trim())
-        return enrichMovie(metadata, read, query);
+      if (kind === "movie" && query?.trim()) {
+        const enriched = await enrichMovie(metadata, read, query);
+        return polishMovieFinal(enriched, url, { title: query.trim() });
+      }
       if (kind === "recipe" && /(^|\.)tiktok\.com$/.test(host)) {
         try {
           const page = await read(url);
@@ -2520,7 +3161,11 @@ Deno.serve(
           const parsed = tiktokRecipeCaption(
             tiktokMetadata(page.html, target, metadata),
           );
-          return enhanceRecipeWithAi(parsed);
+          return enhanceRecipeWithAi(
+            parsed,
+            target,
+            parsed.description || extractPageText(page.html, 3500),
+          );
         } catch (error) {
           const target = resolveTikTokUrl(
             (error as { sourceUrl?: string }).sourceUrl || url,
@@ -2539,13 +3184,53 @@ Deno.serve(
               source_url: target,
               title: title.slice(0, 160) || metadata.title,
               description: String(value.description || title).slice(0, 1000),
-              image_url: publicUrl(value.thumbnail_url || "") || metadata.image_url,
+              image_url:
+                cleanPreviewImage(value.thumbnail_url || "") ||
+                metadata.image_url,
               provider: "TikTok",
             });
-            return enhanceRecipeWithAi(parsed);
+            return enhanceRecipeWithAi(parsed, target, parsed.description);
           }
           throw error;
         }
+      }
+      if (
+        kind === "recipe" &&
+        /(^|\.)(youtube\.com|youtu\.be)$/.test(host)
+      ) {
+        let pageText = "";
+        try {
+          const page = await read(url);
+          metadata = parseMetadata(page.html, page.url, kind);
+          pageText = extractPageText(page.html, 4000);
+        } catch {
+          /* Fall back to oEmbed below. */
+        }
+        try {
+          const value = JSON.parse(
+            (
+              await read(
+                `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
+              )
+            ).html,
+          );
+          const oembedTitle = String(value.title || "").trim();
+          metadata = {
+            ...metadata,
+            title: (oembedTitle || metadata.title).slice(0, 160),
+            image_url:
+              cleanPreviewImage(value.thumbnail_url || "") ||
+              cleanPreviewImage(metadata.image_url),
+            provider: "YouTube",
+          };
+        } catch {
+          /* Keep parsed metadata if oEmbed fails. */
+        }
+        return enhanceRecipeWithAi(
+          metadata,
+          metadata.source_url || url,
+          [metadata.description, pageText].filter(Boolean).join("\n"),
+        );
       }
       if (
         kind === "movie" &&
@@ -2591,7 +3276,8 @@ Deno.serve(
               oembedTitle
             ).slice(0, 1000),
             image_url:
-              publicUrl(value.thumbnail_url || "") || metadata.image_url,
+              cleanPreviewImage(value.thumbnail_url || "") ||
+              cleanPreviewImage(metadata.image_url),
             provider: host.includes("tiktok") ? "TikTok" : metadata.provider,
           };
         } catch {
@@ -2604,15 +3290,16 @@ Deno.serve(
         try {
           const page = await read(url);
           metadata = parseMetadata(page.html, page.url, kind);
+          const pageText = extractPageText(page.html, 2500);
           const isSocialHost =
             /(?:^|\.)(threads\.com|threads\.net|instagram\.com|youtube\.com|youtu\.be|vimeo\.com|tiktok\.com)$/i.test(
               new URL(page.url || url).hostname,
             );
           if (isSocialHost && hasGeminiKey()) {
-            return enhanceMovieWithAi(metadata, page.url || url);
+            return enhanceMovieWithAi(metadata, page.url || url, pageText);
           }
           const enriched = await enrichMovie(metadata, read);
-          return enhanceMovieWithAi(enriched, page.url || url);
+          return enhanceMovieWithAi(enriched, page.url || url, pageText);
         } catch {
           const guesses = movieTitleFromUrl(url);
           const urlYear = movieYearFromUrl(url);
@@ -2635,27 +3322,33 @@ Deno.serve(
                       c.url === enriched.metadata_url && isSeriesCandidate(c),
                   )))
             ) {
-              return enriched;
+              return polishMovieFinal(enriched, url, { title: guess });
             }
             for (const item of enriched.candidates || []) {
               if (!merged.some((existing) => existing.url === item.url))
                 merged.push(item);
             }
           }
-          if (firstMatched && merged.length === 1) return firstMatched;
-          if (!firstMatched && hasGeminiKey()) {
+          if (firstMatched && merged.length === 1) {
+            return polishMovieFinal(firstMatched, url);
+          }
+          if (hasGeminiKey()) {
             const aiResolved = await enhanceMovieWithAi(
-              {
+              firstMatched ?? {
                 ...metadata,
                 title: guesses[0] || "",
                 year: urlYear,
               },
               url,
             );
-            if (aiResolved.title && aiResolved.title !== (guesses[0] || "")) {
+            if (
+              aiResolved.metadata_url ||
+              (aiResolved.title && aiResolved.title !== (guesses[0] || ""))
+            ) {
               return aiResolved;
             }
           }
+          if (firstMatched) return firstMatched;
           merged.sort((a, b) => {
             if (preferSeries) {
               const diff =
@@ -2673,11 +3366,32 @@ Deno.serve(
           };
         }
       }
+      if (kind === "wish") {
+        try {
+          const page = await read(url);
+          metadata = parseMetadata(page.html, page.url, kind);
+          const pageText = extractPageText(page.html, 3500);
+          return enhanceWishWithAi(metadata, page.url || url, pageText);
+        } catch (error) {
+          if (hasGeminiKey()) {
+            const fallback = await enhanceWishWithAi(metadata, url);
+            if (fallback.title && fallback.title !== metadata.title) {
+              return fallback;
+            }
+          }
+          throw error;
+        }
+      }
       const page = await read(url);
       metadata = parseMetadata(page.html, page.url, kind);
       if (kind === "recipe") {
         metadata = parseArticleRecipe(page.html, metadata);
-        metadata = await enhanceRecipeWithAi(metadata);
+        const pageText = extractPageText(page.html, 4500);
+        metadata = await enhanceRecipeWithAi(
+          metadata,
+          page.url || url,
+          pageText,
+        );
       }
       return metadata;
     },

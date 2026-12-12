@@ -604,6 +604,15 @@ export function LinkImport({
                   }
                 />
               </Field>
+              {result.image_url && (
+                <div className="import-preview-image">
+                  <img
+                    src={result.image_url}
+                    alt={result.title}
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
+              )}
               <Field label="Опис або джерело">
                 <input
                   value={result.description}
@@ -742,9 +751,21 @@ export function LinkImport({
               </Field>
               {result.image_url && (
                 <div className="import-preview-image">
-                  <img src={result.image_url} alt={result.title} />
+                  <img
+                    src={result.image_url}
+                    alt={result.title}
+                    referrerPolicy="no-referrer"
+                  />
                 </div>
               )}
+              {activeKind === "movie" &&
+                (result.year || result.genres.length > 0) && (
+                  <p className="import-meta-line">
+                    {[result.year, result.genres.join(", ")]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
               {result.price !== null && (
                 <Field label="Ціна, ₴">
                   <input

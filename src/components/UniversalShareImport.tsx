@@ -102,7 +102,7 @@ export function UniversalShareImport({
               image_url: meta.image_url,
               image_path: null,
               note: meta.description,
-              price: meta.currency === "UAH" ? meta.price : null,
+              price: !meta.currency || meta.currency === "UAH" ? meta.price : null,
               priority: "Просто хочу",
             },
           });
