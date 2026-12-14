@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MIN_AI_CATEGORY_CONFIDENCE,
+  callGeminiJson,
   extractJsonFromGeminiText,
+  isJunkMovieTitle,
   isThinMovieDescription,
   looksUkrainianText,
   normalizeUkrainianGenres,
@@ -124,5 +126,77 @@ describe("Gemini helpers", () => {
     expect(text).toContain("Тихий електрочайник");
     expect(text).not.toContain("Меню сайту");
     expect(text).not.toContain("__noise");
+  });
+
+  it("rejects video IDs, share tokens, and platform placeholders as movie titles", () => {
+    expect(isJunkMovieTitle("")).toBe(true);
+    expect(isJunkMovieTitle("7706960739558329607")).toBe(true);
+    expect(isJunkMovieTitle("TikTok")).toBe(true);
+    expect(
+      isJunkMovieTitle(
+        "DggSlIpCK6l",
+        "https://www.threads.com/@zirka.nailroom/post/DggSlIpCK6l",
+      ),
+    ).toBe(true);
+    expect(
+      isJunkMovieTitle(
+        "BBO35AI2ZA",
+        "https://www.threads.com/share/BBO35AI2ZA",
+      ),
+    ).toBe(true);
+    expect(
+      isJunkMovieTitle("tt37214564", "https://www.imdb.com/title/tt37214564/"),
+    ).toBe(true);
+
+    expect(
+      isJunkMovieTitle(
+        "Interstellar",
+        "https://uakino.best/filmy/123-interstellar.html",
+      ),
+    ).toBe(false);
+    expect(isJunkMovieTitle("Світлотінь")).toBe(false);
+    expect(isJunkMovieTitle("Ведмідь")).toBe(false);
+  });
+
+  it("falls back across Gemini models on transient errors and unwraps array payloads", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("Deno", {
+      env: { get: (k: string) => (k === "GEMINI_API_KEY" ? "test-key" : "") },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        calls.push(u);
+        if (calls.length === 1) {
+          throw new Error("network timeout");
+        }
+        if (calls.length === 2) {
+          return new Response("busy", { status: 503 });
+        }
+        return Response.json({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify([{ title: "Світлотінь", year: 2026 }]) }],
+              },
+            },
+          ],
+        });
+      }),
+    );
+    try {
+      const result = await callGeminiJson<{ title: string; year: number }>({
+        prompt: "test",
+        timeoutMs: 1000,
+      });
+      expect(result).toEqual({ title: "Світлотінь", year: 2026 });
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toContain("gemini-3.5-flash-lite");
+      expect(calls[1]).toContain("gemini-flash-lite-latest");
+      expect(calls[2]).toContain("gemini-3-flash-preview");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

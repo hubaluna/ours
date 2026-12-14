@@ -276,11 +276,15 @@ export type LinkMetadata = {
 };
 export type MovieCandidate = {
   title: string;
+  original_title?: string;
   url: string;
   image_url: string;
   description: string;
   year: number | null;
   genres: string[];
+  imdb_id?: string;
+  media_type?: "movie" | "series";
+  source?: "justwatch" | "wikipedia" | "wikidata" | "imdb" | "tvmaze" | "itunes";
 };
 const clean = (value: unknown, max = 1000): string => {
   if (typeof value !== "string") return "";
@@ -452,7 +456,16 @@ export function parseMetadata(
         /^(?:дивитися\s+(?:онлайн\s+)?)?(?:фільм|серіал|мультфільм|мультсеріал|аніме)\s+/i,
         "",
       )
+      .replace(
+        /\s+(?:дорама|аніме|міні-?серіал|телесеріал|мультсеріал|всі\s+серії|безкоштовно)(?=\s|$|[),.!?:;])/gi,
+        " ",
+      )
+      .replace(
+        /\s+(?:\d+(?:\s*[-–,]\s*\d+)*(?:-?[йя])?\s+(?:сезон|season)|(?:сезон|season)\s+\d+(?:\s*[-–,]\s*\d+)*)\s*$/i,
+        "",
+      )
       .replace(/\s+(?:19|20)\d{2}$/, "")
+      .replace(/\s+/g, " ")
       .trim();
     return cleaned || title;
   };
@@ -1061,8 +1074,260 @@ export function createPreviewHandler({
   };
 }
 
+// _shared/justwatch.ts
+export const JUSTWATCH_GENRE_MAP: Record<string, string> = {
+  cmy: "Комедія",
+  crm: "Детектив",
+  doc: "Документальний",
+  drm: "Драма",
+  fml: "Сімейний",
+  msc: "Мюзикл",
+  wsn: "Вестерн",
+  act: "Бойовик",
+  spt: "Спорт",
+  rly: "Реаліті-шоу",
+  hst: "Історичний",
+  ani: "Анімація",
+  fnt: "Фентезі",
+  hrr: "Жахи",
+  trl: "Трилер",
+  rma: "Мелодрама",
+  scf: "Фантастика",
+  war: "Військовий",
+};
+
+const JUSTWATCH_GRAPHQL_URL = "https://apis.justwatch.com/graphql";
+
+const JUSTWATCH_SEARCH_QUERY = `query GetSearchTitles($country: Country!, $language: Language!, $first: Int!, $searchQuery: String!) {
+  popularTitles(country: $country, first: $first, filter: { searchQuery: $searchQuery }) {
+    edges {
+      node {
+        id
+        objectType
+        content(country: $country, language: $language) {
+          title
+          originalTitle
+          fullPath
+          originalReleaseYear
+          shortDescription
+          posterUrl
+          genres {
+            shortName
+            translation(language: $language)
+          }
+          externalIds {
+            imdbId
+            tmdbId
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export function formatJustWatchPoster(
+  rawPath: string | null | undefined,
+  profile: "s332" | "s592" = "s592",
+): string {
+  const clean = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!clean.startsWith("/poster/")) return "";
+  const formatted = clean
+    .replace("{profile}", profile)
+    .replace("{format}", "jpg");
+  return publicUrl(`https://images.justwatch.com${formatted}`);
+}
+
+export function mapJustWatchGenres(
+  genres: Array<{ shortName?: string; translation?: string }> | null | undefined,
+): string[] {
+  if (!Array.isArray(genres)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of genres) {
+    const code =
+      typeof item?.shortName === "string"
+        ? item.shortName.trim().toLowerCase()
+        : "";
+    if (!code || code === "eur") continue;
+    const mapped = JUSTWATCH_GENRE_MAP[code];
+    if (!mapped) continue;
+    const key = mapped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(mapped);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+type JustWatchEdge = {
+  node?: {
+    id?: string;
+    objectType?: string;
+    content?: {
+      title?: string | null;
+      originalTitle?: string | null;
+      fullPath?: string | null;
+      originalReleaseYear?: number | null;
+      shortDescription?: string | null;
+      posterUrl?: string | null;
+      genres?: Array<{ shortName?: string; translation?: string }> | null;
+      externalIds?: { imdbId?: string | null; tmdbId?: string | null } | null;
+    } | null;
+  } | null;
+};
+
+export async function searchJustWatch(
+  query: string,
+  options?: {
+    preferSeries?: boolean;
+    year?: number | null;
+    imdbId?: string;
+    signal?: AbortSignal;
+    fetcher?: typeof fetch;
+  },
+): Promise<MovieCandidate[]> {
+  const cleanQuery = query.trim();
+  if (cleanQuery.length < 2) return [];
+  if (options?.signal?.aborted) return [];
+
+  const timeoutSignal = AbortSignal.timeout(4500);
+  const combinedSignal =
+    options?.signal && "any" in AbortSignal
+      ? AbortSignal.any([options.signal, timeoutSignal])
+      : options?.signal || timeoutSignal;
+  const doFetch = options?.fetcher ?? fetch;
+
+  try {
+    const response = await doFetch(JUSTWATCH_GRAPHQL_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "ours/2.1",
+      },
+      body: JSON.stringify({
+        operationName: "GetSearchTitles",
+        variables: {
+          country: "UA",
+          language: "uk",
+          first: 6,
+          searchQuery: cleanQuery,
+        },
+        query: JUSTWATCH_SEARCH_QUERY,
+      }),
+      signal: combinedSignal,
+    });
+    if (!response.ok) return [];
+    const payload = (await response.json()) as {
+      data?: { popularTitles?: { edges?: JustWatchEdge[] } };
+    };
+    const edges = payload?.data?.popularTitles?.edges;
+    if (!Array.isArray(edges) || !edges.length) return [];
+
+    const ranked: Array<{ candidate: MovieCandidate; index: number }> = [];
+    edges.forEach((edge, index) => {
+      const node = edge?.node;
+      const c = node?.content;
+      const title = typeof c?.title === "string" ? c.title.trim() : "";
+      if (!node?.id || !title) return;
+
+      const imdbId =
+        typeof c?.externalIds?.imdbId === "string"
+          ? c.externalIds.imdbId.trim()
+          : "";
+      const fullPath =
+        typeof c?.fullPath === "string" && c.fullPath.startsWith("/")
+          ? publicUrl(`https://www.justwatch.com${c.fullPath}`)
+          : "";
+      const url = imdbId
+        ? `https://www.imdb.com/title/${encodeURIComponent(imdbId)}/`
+        : fullPath ||
+          `https://www.justwatch.com/ua/title/${encodeURIComponent(node.id)}`;
+      if (!url) return;
+
+      const rawYear = Number(c?.originalReleaseYear);
+      const year =
+        Number.isInteger(rawYear) && rawYear >= 1888 && rawYear <= 2035
+          ? rawYear
+          : null;
+      const media_type: "movie" | "series" =
+        node.objectType === "SHOW" ? "series" : "movie";
+      const original_title =
+        typeof c?.originalTitle === "string" ? c.originalTitle.trim() : "";
+
+      ranked.push({
+        index,
+        candidate: {
+          title,
+          ...(original_title ? { original_title } : {}),
+          url,
+          image_url: formatJustWatchPoster(c?.posterUrl, "s592"),
+          description: String(c?.shortDescription || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 1800),
+          year,
+          genres: mapJustWatchGenres(c?.genres),
+          ...(imdbId ? { imdb_id: imdbId } : {}),
+          media_type,
+          source: "justwatch",
+        },
+      });
+    });
+
+    const targetImdb = options?.imdbId?.trim().toLowerCase() || "";
+    const targetYear = options?.year ?? null;
+    const preferSeries = options?.preferSeries;
+
+    ranked.sort((a, b) => {
+      const ca = a.candidate;
+      const cb = b.candidate;
+      if (targetImdb) {
+        const aImdb = Number(ca.imdb_id?.toLowerCase() === targetImdb);
+        const bImdb = Number(cb.imdb_id?.toLowerCase() === targetImdb);
+        if (bImdb !== aImdb) return bImdb - aImdb;
+      }
+      if (targetYear) {
+        const aYear = Number(
+          ca.year !== null && Math.abs(ca.year - targetYear) <= 1,
+        );
+        const bYear = Number(
+          cb.year !== null && Math.abs(cb.year - targetYear) <= 1,
+        );
+        if (bYear !== aYear) return bYear - aYear;
+      }
+      if (preferSeries !== undefined) {
+        const desiredType = preferSeries ? "series" : "movie";
+        const aType = Number(ca.media_type === desiredType);
+        const bType = Number(cb.media_type === desiredType);
+        if (bType !== aType) return bType - aType;
+      }
+      return a.index - b.index;
+    });
+
+    return ranked.map((item) => item.candidate);
+  } catch {
+    return [];
+  }
+}
+
 // _shared/movie-search.ts
 type PageLoader = (url: string) => Promise<{ html: string; url: string }>;
+export type MovieSearchOptions = {
+  justWatch?: typeof searchJustWatch;
+  preferSeries?: boolean;
+  imdbId?: string;
+  signal?: AbortSignal;
+};
+export function imdbIdFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!/(?:^|\.)imdb\.com$/i.test(parsed.hostname)) return "";
+    return parsed.pathname.match(/\/title\/(tt\d{6,10})\b/i)?.[1] ?? "";
+  } catch {
+    return "";
+  }
+}
 const cleanTikTokVideoUrl = (candidate: string): string => {
   const safe = publicUrl(candidate);
   if (!safe) return "";
@@ -1358,7 +1623,7 @@ export function movieSearchTerms(text: string): string {
       " ",
     )
     .replace(
-      /\b(?:official|final|teaser|trailer|movie|film|review|netflix|hd|4k|tiktok|uakino|uafix|uaflix|hdrezka|eneyida)\b|офіційний|трейлер|огляд|безкоштовно|українською|онлайн|дивитис[яь]|серіал(?:у|ом)?|мультфільм(?:у|ом)?|фільм(?:у|ом)?/gi,
+      /\b(?:official|final|teaser|trailer|movie|film|review|netflix|hd|4k|tiktok|uakino|uafix|uaflix|hdrezka|eneyida)\b|офіційний|трейлер|огляд|безкоштовно|українською|онлайн|дивитис[яь]|всі\s+серії|дорама|міні-?серіал(?:у|ом)?|телесеріал(?:у|ом)?|мультсеріал(?:у|ом)?|серіал(?:у|ом)?|мультфільм(?:у|ом)?|фільм(?:у|ом)?/gi,
       " ",
     )
     .split(/\s[|–—-]\s|\s\/\s|\n/)[0]
@@ -1385,8 +1650,45 @@ const titlesMatch = (a: string, b: string) => {
     (na === nb || stripLeadingParticle(na) === stripLeadingParticle(nb))
   );
 };
+function isEditDistanceOneOrLess(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0,
+    j = 0,
+    diffs = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      if (++diffs > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  return diffs + (a.length - i) + (b.length - j) <= 1;
+}
+const titlesCloseMatch = (a: string, b: string): boolean => {
+  if (titlesMatch(a, b)) return true;
+  const na = normalized(a);
+  const nb = normalized(b);
+  if (na.length < 6 || nb.length < 6) return false;
+  return (
+    isEditDistanceOneOrLess(na, nb) ||
+    isEditDistanceOneOrLess(
+      stripLeadingParticle(na),
+      stripLeadingParticle(nb),
+    )
+  );
+};
 /** Detect whether a movie candidate represents a TV series / miniseries rather than a feature film. */
 export function isSeriesCandidate(candidate: MovieCandidate): boolean {
+  if (candidate.media_type === "series") return true;
+  if (candidate.media_type === "movie") return false;
   if (candidate.url.includes("tvmaze.com")) return true;
   const intro = candidate.description.slice(0, 320);
   return /серіал|телесеріал|мінісеріал|ситком|\btelevision series\b|\bminiseries\b|\bsitcom\b/i.test(
@@ -1461,21 +1763,59 @@ export async function movieCandidates(
   query: string,
   load: PageLoader,
   year?: number | null,
+  options?: MovieSearchOptions,
 ): Promise<MovieCandidate[]> {
   const found: MovieCandidate[] = [];
   const pushCandidate = (candidate: MovieCandidate) => {
     if (!candidate.title || !candidate.url) return;
-    if (
-      found.some(
-        (c) =>
-          c.url === candidate.url ||
-          (normalized(c.title) === normalized(candidate.title) &&
-            c.year === candidate.year),
-      )
-    )
+    const existing = found.find(
+      (c) =>
+        c.url === candidate.url ||
+        (candidate.imdb_id && c.imdb_id === candidate.imdb_id) ||
+        (normalized(c.title) === normalized(candidate.title) &&
+          c.year === candidate.year),
+    );
+    if (existing) {
+      if (!existing.image_url && candidate.image_url) {
+        existing.image_url = candidate.image_url;
+      }
+      if (!existing.description && candidate.description) {
+        existing.description = candidate.description;
+      }
+      if (!existing.genres.length && candidate.genres.length) {
+        existing.genres = candidate.genres;
+      }
+      if (!existing.imdb_id && candidate.imdb_id) {
+        existing.imdb_id = candidate.imdb_id;
+      }
+      if (!existing.original_title && candidate.original_title) {
+        existing.original_title = candidate.original_title;
+      }
       return;
+    }
     found.push(candidate);
   };
+  if (options?.justWatch) {
+    const jwHits = await options.justWatch(query, {
+      preferSeries: options.preferSeries,
+      year,
+      imdbId: options.imdbId,
+      signal: options.signal,
+    });
+    for (const hit of jwHits) pushCandidate(hit);
+    const hasStrongJustWatchHit = found.some(
+      (c) =>
+        Boolean(c.image_url) &&
+        c.description.length >= 45 &&
+        /[а-яіїєґ]/i.test(c.description) &&
+        sameYear(c.year, year) &&
+        (!options.preferSeries || isSeriesCandidate(c)) &&
+        (Boolean(options.imdbId && c.imdb_id === options.imdbId) ||
+          titlesCloseMatch(c.title, query) ||
+          Boolean(c.original_title && titlesCloseMatch(c.original_title, query))),
+    );
+    if (hasStrongJustWatchHit) return found.slice(0, 6);
+  }
   const searchWikipedia = async (language: "uk" | "en", term: string) => {
     const api = new URL(`https://${language}.wikipedia.org/w/api.php`);
     for (const [key, value] of Object.entries({
@@ -1523,6 +1863,7 @@ export async function movieCandidates(
           genres: extractedGenres.length
             ? extractedGenres
             : genreLabels([text.slice(0, 320)]),
+          source: "wikipedia",
         });
       }
     } catch {
@@ -1578,6 +1919,7 @@ export async function movieCandidates(
             description: text.slice(0, 1800),
             year: extractYear(String(page.title || ""), text),
             genres: genreLabels([text.slice(0, 320)]),
+            source: "wikipedia",
           });
           break;
         } catch {
@@ -1664,6 +2006,7 @@ export async function movieCandidates(
                   description: String(summaryRes.extract || hit.description || "").slice(0, 1800),
                   year: entYear ?? extractYear(String(summaryRes.title || ""), String(summaryRes.extract || "")),
                   genres: [],
+                  source: "wikipedia",
                 });
                 continue;
               }
@@ -1678,6 +2021,7 @@ export async function movieCandidates(
             description: String(ent.descriptions?.uk?.value || ent.descriptions?.en?.value || hit.description || ""),
             year: entYear,
             genres: [],
+            source: "wikidata",
           });
         }
       }
@@ -1744,6 +2088,9 @@ export async function movieCandidates(
               : item?.s || "",
             year: itemYear,
             genres: [],
+            imdb_id: id,
+            media_type: isTv ? "series" : "movie",
+            source: "imdb",
           });
         }
       }
@@ -1782,6 +2129,8 @@ export async function movieCandidates(
             genres: Array.isArray(show?.genres)
               ? genreLabels(show.genres.map(String))
               : [],
+            media_type: "series",
+            source: "tvmaze",
           });
         }
       }
@@ -1835,6 +2184,8 @@ export async function movieCandidates(
                 genres: item?.primaryGenreName
                   ? genreLabels([String(item.primaryGenreName)])
                   : [],
+                media_type: media === "tvShow" ? "series" : "movie",
+                source: "itunes",
               });
             }
           }
@@ -1902,6 +2253,7 @@ export async function enrichMovie(
   metadata: LinkMetadata,
   load: PageLoader,
   query?: string,
+  options?: MovieSearchOptions,
 ): Promise<LinkMetadata> {
   metadata = { ...metadata, description: movieSynopsis(metadata.description) };
   const sourceHost = (() => {
@@ -1931,6 +2283,7 @@ export async function enrichMovie(
   if (effectiveYear && !metadata.year) {
     metadata = { ...metadata, year: effectiveYear };
   }
+  const preferSeries = options?.preferSeries ?? isSeriesUrl(metadata.source_url);
   const terms = movieSearchTerms(query || metadata.title);
   const altTerms =
     !query && metadata.alternate_title
@@ -1940,30 +2293,47 @@ export async function enrichMovie(
   const searchList = [...new Set([terms, altTerms].filter((t) => t.length >= 2))];
   const merged: MovieCandidate[] = [];
   for (const term of searchList) {
-    const items = await movieCandidates(term, load, effectiveYear);
+    const items = await movieCandidates(term, load, effectiveYear, {
+      ...options,
+      preferSeries,
+    });
     for (const item of items) {
-      if (
-        !merged.some(
-          (c) =>
-            c.url === item.url ||
-            (normalized(c.title) === normalized(item.title) &&
-              c.year === item.year),
-        )
-      )
+      const existing = merged.find(
+        (c) =>
+          c.url === item.url ||
+          (item.imdb_id && c.imdb_id === item.imdb_id) ||
+          (normalized(c.title) === normalized(item.title) &&
+            c.year === item.year),
+      );
+      if (existing) {
+        if (!existing.image_url && item.image_url) {
+          existing.image_url = item.image_url;
+        }
+        if (!existing.description && item.description) {
+          existing.description = item.description;
+        }
+        if (!existing.genres.length && item.genres.length) {
+          existing.genres = item.genres;
+        }
+      } else {
         merged.push(item);
+      }
     }
     if (
-      effectiveYear &&
       merged.some(
         (c) =>
-          searchList.some((t) => normalized(c.title) === normalized(t)) &&
-          c.year === effectiveYear,
+          Boolean(c.image_url) &&
+          sameYear(c.year, effectiveYear) &&
+          searchList.some(
+            (t) =>
+              titlesMatch(c.title, t) ||
+              Boolean(c.original_title && titlesMatch(c.original_title, t)),
+          ),
       )
     )
       break;
   }
   // When release year is known from the link or page, filter out completely wrong decades (e.g. 1982/1990 for a 2025 film).
-  const preferSeries = isSeriesUrl(metadata.source_url);
   const yearFiltered = effectiveYear
     ? merged.filter((c) => !c.year || Math.abs(c.year - effectiveYear) <= 1)
     : merged;
@@ -1976,33 +2346,48 @@ export async function enrichMovie(
   const candidates = ranked.slice(0, 5);
   if (!candidates.length)
     return { ...metadata, movie_query: terms || altTerms, candidates: [] };
-  const exact = candidates.filter((c) =>
-    searchList.some((t) => titlesMatch(c.title, t)),
-  );
-  const imdbFallback =
-    !exact.length
-      ? (preferSeries
-          ? candidates.find(
-              (c) =>
-                c.url.includes("imdb.com/title/") &&
-                c.image_url &&
-                isSeriesCandidate(c),
-            )
-          : undefined) ??
-        candidates.find(
-          (c) => c.url.includes("imdb.com/title/") && c.image_url,
-        )
-      : undefined;
-  const match =
+  const imdbIdMatch = options?.imdbId
+    ? candidates.find(
+        (c) => c.imdb_id?.toLowerCase() === options.imdbId!.toLowerCase(),
+      )
+    : undefined;
+  const matchesSearch = (
+    c: MovieCandidate,
+    matcher: (a: string, b: string) => boolean,
+  ) =>
+    searchList.some(
+      (t) =>
+        matcher(c.title, t) ||
+        Boolean(c.original_title && matcher(c.original_title, t)),
+    );
+  const exact = candidates.filter((c) => matchesSearch(c, titlesMatch));
+  const closeJustWatch = !exact.length
+    ? candidates.filter(
+        (c) => c.source === "justwatch" && matchesSearch(c, titlesCloseMatch),
+      )
+    : [];
+  const exactPool = exact.length ? exact : closeJustWatch;
+  const pickFromPool = (pool: MovieCandidate[]) =>
     (effectiveYear && preferSeries
-      ? exact.find((c) => c.year === effectiveYear && isSeriesCandidate(c))
+      ? pool.find((c) => c.year === effectiveYear && isSeriesCandidate(c))
       : undefined) ??
-    (effectiveYear ? exact.find((c) => c.year === effectiveYear) : undefined) ??
-    (preferSeries ? exact.find((c) => isSeriesCandidate(c)) : undefined) ??
-    exact.find(
+    (effectiveYear ? pool.find((c) => c.year === effectiveYear) : undefined) ??
+    (preferSeries ? pool.find((c) => isSeriesCandidate(c)) : undefined) ??
+    pool.find(
       (c) => !effectiveYear || !c.year || Math.abs(c.year - effectiveYear) <= 1,
-    ) ??
-    imdbFallback;
+    );
+  const imdbFallback = !exactPool.length
+    ? (preferSeries
+        ? candidates.find(
+            (c) =>
+              c.url.includes("imdb.com/title/") &&
+              c.image_url &&
+              isSeriesCandidate(c),
+          )
+        : undefined) ??
+      candidates.find((c) => c.url.includes("imdb.com/title/") && c.image_url)
+    : undefined;
+  const match = imdbIdMatch ?? pickFromPool(exactPool) ?? imdbFallback;
   if (!match)
     return { ...metadata, movie_query: terms || altTerms, candidates };
   const fetchedPlot = movieSynopsis(await moviePlot(match, load));
@@ -2011,15 +2396,18 @@ export async function enrichMovie(
     !/^(?:дивитися|дивитись|смотреть)(?:\s|$)/i.test(metadata.description) &&
     /[а-яіїєґ]/i.test(metadata.description) &&
     !/[а-яіїєґ]/i.test(fetchedPlot);
-  const badge = match.url.includes("wikipedia.org")
-    ? "Wikipedia"
-    : match.url.includes("wikidata.org")
-      ? "Wikidata"
-      : match.url.includes("imdb.com")
-        ? "IMDb"
-        : match.url.includes("tvmaze.com")
-          ? "TVMaze"
-          : "Apple TV";
+  const badge =
+    match.source === "justwatch"
+      ? "JustWatch"
+      : match.url.includes("wikipedia.org")
+        ? "Wikipedia"
+        : match.url.includes("wikidata.org")
+          ? "Wikidata"
+          : match.url.includes("imdb.com")
+            ? "IMDb"
+            : match.url.includes("tvmaze.com")
+              ? "TVMaze"
+              : "Apple TV";
   const fallbackPoster =
     match.image_url ||
     candidates.find(
@@ -2043,9 +2431,11 @@ export async function enrichMovie(
     !/[а-яіїєґ]/i.test(match.title) &&
     (match === imdbFallback ||
       (Boolean(altTerms) && normalized(match.title) === normalized(altTerms)));
+  const altTitle = match.original_title || metadata.alternate_title || "";
   return {
     ...metadata,
     title: keepUkrainianTitle ? metadata.title : match.title,
+    ...(altTitle ? { alternate_title: altTitle } : {}),
     description: keepUkrainianDesc
       ? metadata.description
       : fetchedPlot || metadata.description,
@@ -2082,9 +2472,9 @@ export const MIN_AI_CATEGORY_CONFIDENCE = 0.85;
 
 const GEMINI_API_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_TEXT_MODEL = "gemini-4-hydrogen";
-const DEFAULT_VISION_MODEL = "gemini-4-hydrogen";
-const FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_VISION_MODEL = "gemini-3.5-flash-lite";
+const FALLBACK_MODELS = ["gemini-flash-lite-latest", "gemini-3-flash-preview"];
 
 export type GeminiCategoryOption = {
   id: string;
@@ -2179,16 +2569,7 @@ export async function callGeminiJson<T>({
     });
   }
 
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const combinedSignal =
-    signal && "any" in AbortSignal
-      ? AbortSignal.any([signal, timeoutSignal])
-      : signal || timeoutSignal;
-
-  const modelsToTry =
-    chosenModel === FALLBACK_MODEL
-      ? [chosenModel]
-      : [chosenModel, FALLBACK_MODEL];
+  const modelsToTry = Array.from(new Set([chosenModel, ...FALLBACK_MODELS]));
 
   const bodyJson = JSON.stringify({
     contents: [{ role: "user", parts }],
@@ -2199,6 +2580,12 @@ export async function callGeminiJson<T>({
   });
 
   for (const activeModel of modelsToTry) {
+    if (signal?.aborted) return null;
+    const perAttemptTimeout = AbortSignal.timeout(timeoutMs);
+    const attemptSignal =
+      signal && "any" in AbortSignal
+        ? AbortSignal.any([signal, perAttemptTimeout])
+        : signal || perAttemptTimeout;
     try {
       const response = await fetch(
         `${GEMINI_API_BASE}/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -2206,7 +2593,7 @@ export async function callGeminiJson<T>({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: bodyJson,
-          signal: combinedSignal,
+          signal: attemptSignal,
         },
       );
       if (!response.ok) {
@@ -2216,7 +2603,10 @@ export async function callGeminiJson<T>({
         if (
           response.status === 404 ||
           response.status === 429 ||
-          response.status === 503
+          response.status === 500 ||
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504
         ) {
           continue;
         }
@@ -2232,13 +2622,20 @@ export async function callGeminiJson<T>({
           ?.map((p) => p.text ?? "")
           .join("") ?? "";
       const parsed = extractJsonFromGeminiText(text);
-      return parsed && typeof parsed === "object" ? (parsed as T) : null;
+      const unwrapped =
+        Array.isArray(parsed) && parsed[0] && typeof parsed[0] === "object"
+          ? parsed[0]
+          : parsed;
+      return unwrapped && typeof unwrapped === "object"
+        ? (unwrapped as T)
+        : null;
     } catch (err) {
       console.warn(
         `[gemini] request failed for ${activeModel}:`,
         err instanceof Error ? err.message : "unknown",
       );
-      return null;
+      if (signal?.aborted) return null;
+      continue;
     }
   }
   return null;
@@ -2367,6 +2764,41 @@ export function isThinMovieDescription(description: string): boolean {
   return false;
 }
 
+export function isJunkMovieTitle(raw: string, url = ""): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length < 2) return true;
+  if (/^\d{4,}$/.test(trimmed)) return true;
+  if (/^(?:https?:\/\/|www\.)/i.test(trimmed)) return true;
+  if (
+    /^(?:tiktok|threads|instagram|youtube|vimeo|facebook|google|cloudflare|make your day|attention required|just a moment|access denied)$/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (url && /^[a-z0-9_-]{8,}$/i.test(trimmed)) {
+    const hasIdCue = /\d|_/.test(trimmed);
+    if (hasIdCue && url.toLowerCase().includes(trimmed.toLowerCase())) {
+      return true;
+    }
+    try {
+      const parsed = new URL(url);
+      const isSocial = /(?:^|\.)(threads\.com|threads\.net|instagram\.com|tiktok\.com|youtu\.be|youtube\.com)$/i.test(
+        parsed.hostname,
+      );
+      if (
+        isSocial &&
+        parsed.pathname.split("/").filter(Boolean).includes(trimmed)
+      ) {
+        return true;
+      }
+    } catch {
+      /* ignore invalid URL */
+    }
+  }
+  return false;
+}
+
 export async function refineMovieWithGemini({
   url,
   title,
@@ -2387,6 +2819,7 @@ export async function refineMovieWithGemini({
   year: number | null;
   synopsis_uk: string;
   genres: string[];
+  is_series: boolean | null;
 } | null> {
   const combined = `${title} ${description} ${pageText ?? ""}`.trim();
   const hasUrlSlug = Boolean(url && url.trim().length > 10);
@@ -2399,15 +2832,18 @@ export async function refineMovieWithGemini({
     description ? `Raw description: ${description.slice(0, 1000)}` : "",
     pageText ? `Page excerpt:\n${pageText.slice(0, 2200)}` : "",
     `Rules:`,
-    `- Strip hashtags, clickbait, SEO/streaming phrases ("дивитися онлайн", "огляд", "трейлер", "1 сезон", "назва фільму", "part 1", etc.).`,
+    `- Ignore author/channel/account names in Raw title (for example "Автор (@handle) у додатку Threads", "... on Instagram", "... on TikTok"). Look for the movie or TV series actually recommended or discussed in Raw description / Page excerpt.`,
+    `- Strip hashtags, clickbait, SEO/streaming phrases ("дивитися онлайн", "огляд", "трейлер", "1 сезон", "дорама", "всі серії", "назва фільму", "part 1", etc.).`,
+    `- NEVER return a video ID, post ID, URL slug token, or number as the movie title. If no specific movie or series is clearly named or identifiable, return empty "title": "".`,
     `- If raw title/description are empty (page blocked), decode the URL slug accurately: convert transliterated Ukrainian/Russian words properly (e.g. "svitlotin" -> "Світлотінь"), strip numeric IDs, season suffixes ("1-sezon"), and file extensions.`,
     `- "title": canonical Ukrainian title (or original if no Ukrainian localization exists). Clean, without year or season suffix.`,
-    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different movie/show!).`,
+    `- "original_title": original English/native title ONLY if directly stated in the text or accurately known for this exact work — NEVER translate the Ukrainian title literally into English! Return "" if unsure.`,
     `- "year": release year (integer 1900..2035 or null).`,
+    `- "is_series": true for TV series / miniseries / dorama / anime series, false for feature films, null if unknown.`,
     `- "synopsis_uk": concise 2-3 sentence plot synopsis in natural Ukrainian (no spoilers, no cast-only filler; empty string if unsure).`,
     `- "genres": 2-4 accurate Ukrainian genres chosen from: ${UKRAINIAN_MOVIE_GENRES.join(", ")}.`,
-    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": "", "genres": []}.`,
-    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string, "genres": string[]}`,
+    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "is_series": null, "synopsis_uk": "", "genres": []}.`,
+    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "is_series": boolean | null, "synopsis_uk": string, "genres": string[]}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -2416,31 +2852,42 @@ export async function refineMovieWithGemini({
     title?: unknown;
     original_title?: unknown;
     year?: unknown;
+    is_series?: unknown;
     synopsis_uk?: unknown;
     genres?: unknown;
   }>({
     prompt,
-    timeoutMs: 9_000,
+    timeoutMs: 7_000,
     signal,
   });
-  if (!res || typeof res.title !== "string" || !res.title.trim()) return null;
+  if (!res || typeof res.title !== "string") return null;
+  const cleanTitle = res.title.trim().slice(0, 160);
+  if (isJunkMovieTitle(cleanTitle, url)) return null;
   const parsedYear = Number(res.year);
   const year =
     Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2035
       ? parsedYear
       : null;
+  const rawOrig =
+    typeof res.original_title === "string"
+      ? res.original_title.trim().slice(0, 160)
+      : "";
+  const original_title =
+    rawOrig &&
+    rawOrig.toLowerCase() !== cleanTitle.toLowerCase() &&
+    !isJunkMovieTitle(rawOrig, url)
+      ? rawOrig
+      : "";
   return {
-    title: res.title.trim().slice(0, 160),
-    original_title:
-      typeof res.original_title === "string"
-        ? res.original_title.trim().slice(0, 160)
-        : "",
+    title: cleanTitle,
+    original_title,
     year,
     synopsis_uk:
       typeof res.synopsis_uk === "string"
         ? res.synopsis_uk.trim().slice(0, 460)
         : "",
     genres: normalizeUkrainianGenres(res.genres),
+    is_series: typeof res.is_series === "boolean" ? res.is_series : null,
   };
 }
 
@@ -2501,7 +2948,7 @@ export async function polishMovieWithGemini({
     year?: unknown;
   }>({
     prompt,
-    timeoutMs: 9_000,
+    timeoutMs: 7_000,
     signal,
   });
   if (!res) return null;
@@ -2838,8 +3285,14 @@ const cleanPreviewImage = (raw: string): string => {
 };
 
 const hasMessyMovieTitle = (title: string): boolean =>
-  /(?:дивитися|дивитись|смотреть)\s+онлайн|онлайн\s+українською|\b(?:\d+\s*сезон|season\s*\d+)\b|[|•]/i.test(
+  /(?:дивитися|дивитись|смотреть)\s+онлайн|онлайн\s+українською|\b(?:\d+\s*сезон|season\s*\d+|дорама|всі\s+серії)\b|[|•]/i.test(
     title,
+  );
+
+const isSocialAuthorTitle = (title: string): boolean =>
+  isGenericTikTokTitle(title) ||
+  /\(@[^)]+\)\s*(?:у додатку Threads|on Threads|•\s*Instagram|на Instagram)/i.test(
+    title.trim(),
   );
 
 const origins = (
@@ -2887,6 +3340,13 @@ Deno.serve(
         );
       };
       const read = (target: string) => fetchPublicPage(target, resolve, signal);
+      const movieOpts = (
+        extra?: Partial<MovieSearchOptions>,
+      ): MovieSearchOptions => ({
+        justWatch: searchJustWatch,
+        signal,
+        ...extra,
+      });
 
       const polishMovieFinal = async (
         current: LinkMetadata,
@@ -2943,6 +3403,7 @@ Deno.serve(
         current: LinkMetadata,
         rawUrl: string,
         pageText?: string,
+        extraOpts?: Partial<MovieSearchOptions>,
       ): Promise<LinkMetadata> => {
         if (!hasGeminiKey()) {
           return {
@@ -2950,7 +3411,9 @@ Deno.serve(
             image_url: cleanPreviewImage(current.image_url),
           };
         }
+        const socialAuthor = isSocialAuthorTitle(current.title);
         const needsLookup =
+          socialAuthor ||
           !current.metadata_url ||
           !cleanPreviewImage(current.image_url) ||
           hasMessyMovieTitle(current.title);
@@ -2966,19 +3429,39 @@ Deno.serve(
           signal,
         });
         if (!ai?.title) {
-          return polishMovieFinal(current, rawUrl);
+          return socialAuthor
+            ? {
+                ...current,
+                title: "",
+                description: "",
+                image_url: cleanPreviewImage(current.image_url),
+              }
+            : polishMovieFinal(current, rawUrl);
         }
+        const alt =
+          ai.original_title &&
+          ai.original_title.toLowerCase() !== ai.title.toLowerCase()
+            ? ai.original_title
+            : current.alternate_title;
+        const preferSeries =
+          ai.is_series ??
+          extraOpts?.preferSeries ??
+          (isSeriesUrl(rawUrl) ? true : undefined);
+        const seedDesc = socialAuthor
+          ? ai.synopsis_uk || ""
+          : current.description || ai.synopsis_uk;
         const enriched = await enrichMovie(
           {
             ...current,
             title: ai.title,
-            alternate_title: ai.original_title || current.alternate_title,
+            alternate_title: alt,
             year: current.year ?? ai.year,
-            description: current.description || ai.synopsis_uk,
+            description: seedDesc,
             genres: current.genres.length ? current.genres : ai.genres,
           },
           read,
           ai.title,
+          movieOpts({ ...extraOpts, preferSeries }),
         );
         const merged: LinkMetadata = {
           ...enriched,
@@ -2987,21 +3470,18 @@ Deno.serve(
               ? enriched.title
               : ai.title,
           alternate_title:
-            ai.original_title ||
-            enriched.alternate_title ||
-            current.alternate_title,
+            alt || enriched.alternate_title || current.alternate_title,
           movie_query: enriched.movie_query || ai.title,
           year: enriched.year ?? ai.year,
           image_url:
             cleanPreviewImage(enriched.image_url) ||
-            cleanPreviewImage(current.image_url),
+            (socialAuthor ? "" : cleanPreviewImage(current.image_url)),
           description:
             (!isThinMovieDescription(enriched.description)
               ? enriched.description
               : "") ||
             ai.synopsis_uk ||
-            enriched.description ||
-            current.description,
+            (socialAuthor ? "" : enriched.description || current.description),
           genres:
             enriched.genres.length &&
             enriched.genres.every((g) => looksUkrainianText(g))
@@ -3011,8 +3491,8 @@ Deno.serve(
                 : enriched.genres,
         };
         return polishMovieFinal(merged, rawUrl, {
-          title: current.title,
-          description: current.description,
+          title: socialAuthor ? ai.title : current.title,
+          description: socialAuthor ? ai.synopsis_uk : current.description,
         });
       };
 
@@ -3150,8 +3630,67 @@ Deno.serve(
       const host = new URL(url).hostname;
       let metadata = parseMetadata("<html></html>", url, kind);
       if (kind === "movie" && query?.trim()) {
-        const enriched = await enrichMovie(metadata, read, query);
+        const enriched = await enrichMovie(
+          metadata,
+          read,
+          query.trim(),
+          movieOpts(),
+        );
         return polishMovieFinal(enriched, url, { title: query.trim() });
+      }
+      const directImdbId = kind === "movie" ? imdbIdFromUrl(url) : "";
+      if (kind === "movie" && directImdbId) {
+        try {
+          const imdbRaw = JSON.parse(
+            (
+              await read(
+                `https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(directImdbId)}.json`,
+              )
+            ).html,
+          ) as {
+            d?: Array<{
+              id?: string;
+              l?: string;
+              q?: string;
+              qid?: string;
+              y?: number;
+              i?: { imageUrl?: string };
+            }>;
+          };
+          const item =
+            imdbRaw.d?.find((entry) => entry.id === directImdbId) ??
+            imdbRaw.d?.[0];
+          const imdbTitle = String(item?.l || "").trim();
+          if (imdbTitle) {
+            const kindLabel = String(item?.q || item?.qid || "").toLowerCase();
+            const isTv = /series|miniseries|mini|tv/i.test(kindLabel);
+            const rawImg = String(item?.i?.imageUrl || "");
+            const sizedImg = rawImg.includes("._V1_.")
+              ? rawImg.replace("._V1_.", "._V1_UX600_.")
+              : rawImg;
+            const itemYear =
+              typeof item?.y === "number" && item.y >= 1900 && item.y <= 2035
+                ? item.y
+                : null;
+            const seed: LinkMetadata = {
+              ...metadata,
+              title: imdbTitle.slice(0, 160),
+              alternate_title: imdbTitle.slice(0, 160),
+              year: itemYear,
+              image_url: cleanPreviewImage(sizedImg),
+              provider: "IMDb",
+            };
+            const enriched = await enrichMovie(
+              seed,
+              read,
+              imdbTitle,
+              movieOpts({ imdbId: directImdbId, preferSeries: isTv }),
+            );
+            return polishMovieFinal(enriched, url, { title: imdbTitle });
+          }
+        } catch {
+          /* Fall back to standard movie resolution below. */
+        }
       }
       if (kind === "recipe" && /(^|\.)tiktok\.com$/.test(host)) {
         try {
@@ -3266,15 +3805,21 @@ Deno.serve(
           const value = JSON.parse((await read(oembedQuery)).html);
           const oembedTitle = String(value.title || "").trim();
           const oembedDesc = String(value.description || "").trim();
+          const rawVideoTitle = (oembedTitle || metadata.title).slice(0, 160);
+          const rawVideoDesc = (
+            oembedDesc ||
+            metadata.description ||
+            oembedTitle
+          ).slice(0, 1000);
           metadata = {
             ...metadata,
             source_url: target || metadata.source_url,
-            title: (oembedTitle || metadata.title).slice(0, 160),
-            description: (
-              oembedDesc ||
-              metadata.description ||
-              oembedTitle
-            ).slice(0, 1000),
+            title: isGenericTikTokTitle(rawVideoTitle) ? "" : rawVideoTitle,
+            description:
+              isGenericTikTokTitle(rawVideoDesc) ||
+              isJunkMovieTitle(rawVideoDesc, target || url)
+                ? ""
+                : rawVideoDesc,
             image_url:
               cleanPreviewImage(value.thumbnail_url || "") ||
               cleanPreviewImage(metadata.image_url),
@@ -3283,54 +3828,85 @@ Deno.serve(
         } catch {
           /* Offer a title search if the video provider refuses access. */
         }
-        const enriched = await enrichMovie(metadata, read);
+        if (!metadata.title.trim() && !metadata.description.trim()) {
+          return {
+            ...metadata,
+            title: "",
+            description: "",
+            movie_query: "",
+            candidates: [],
+          };
+        }
+        const enriched = await enrichMovie(metadata, read, undefined, movieOpts());
         return enhanceMovieWithAi(enriched, target || url);
       }
       if (kind === "movie") {
         try {
           const page = await read(url);
           metadata = parseMetadata(page.html, page.url, kind);
-          const pageText = extractPageText(page.html, 2500);
+          const pageText = extractPageText(page.html, 2000);
+          const finalUrl = page.url || url;
+          const preferSeries = isSeriesUrl(finalUrl) ? true : undefined;
           const isSocialHost =
             /(?:^|\.)(threads\.com|threads\.net|instagram\.com|youtube\.com|youtu\.be|vimeo\.com|tiktok\.com)$/i.test(
-              new URL(page.url || url).hostname,
+              new URL(finalUrl).hostname,
             );
-          if (isSocialHost && hasGeminiKey()) {
-            return enhanceMovieWithAi(metadata, page.url || url, pageText);
+          if (
+            (isSocialHost || isSocialAuthorTitle(metadata.title)) &&
+            hasGeminiKey()
+          ) {
+            if (
+              !metadata.description.trim() &&
+              !pageText.trim() &&
+              isSocialAuthorTitle(metadata.title)
+            ) {
+              return {
+                ...metadata,
+                title: "",
+                description: "",
+                movie_query: "",
+                candidates: [],
+              };
+            }
+            return enhanceMovieWithAi(metadata, finalUrl, pageText, {
+              preferSeries,
+            });
           }
-          const enriched = await enrichMovie(metadata, read);
-          return enhanceMovieWithAi(enriched, page.url || url, pageText);
+          const enriched = await enrichMovie(
+            metadata,
+            read,
+            undefined,
+            movieOpts({ preferSeries }),
+          );
+          if (enriched.metadata_url && cleanPreviewImage(enriched.image_url)) {
+            return polishMovieFinal(enriched, finalUrl);
+          }
+          return enhanceMovieWithAi(enriched, finalUrl, pageText, {
+            preferSeries,
+          });
         } catch {
           const guesses = movieTitleFromUrl(url);
           const urlYear = movieYearFromUrl(url);
           const preferSeries = isSeriesUrl(url);
           const merged: NonNullable<typeof metadata.candidates> = [];
           let firstMatched: typeof metadata | null = null;
-          for (const guess of guesses.slice(0, 3)) {
+          for (const guess of guesses.slice(0, 2)) {
             const enriched = await enrichMovie(
               { ...metadata, title: guess, year: urlYear },
               read,
               guess,
+              movieOpts({ preferSeries: preferSeries || undefined }),
             );
-            if (enriched.metadata_url && !firstMatched) firstMatched = enriched;
-            if (
-              enriched.metadata_url &&
-              (urlYear ||
-                (preferSeries &&
-                  enriched.candidates?.some(
-                    (c) =>
-                      c.url === enriched.metadata_url && isSeriesCandidate(c),
-                  )))
-            ) {
+            if (enriched.metadata_url) {
               return polishMovieFinal(enriched, url, { title: guess });
+            }
+            if (!firstMatched && enriched.candidates?.length) {
+              firstMatched = enriched;
             }
             for (const item of enriched.candidates || []) {
               if (!merged.some((existing) => existing.url === item.url))
                 merged.push(item);
             }
-          }
-          if (firstMatched && merged.length === 1) {
-            return polishMovieFinal(firstMatched, url);
           }
           if (hasGeminiKey()) {
             const aiResolved = await enhanceMovieWithAi(
@@ -3340,6 +3916,8 @@ Deno.serve(
                 year: urlYear,
               },
               url,
+              undefined,
+              { preferSeries: preferSeries || undefined },
             );
             if (
               aiResolved.metadata_url ||
@@ -3348,7 +3926,7 @@ Deno.serve(
               return aiResolved;
             }
           }
-          if (firstMatched) return firstMatched;
+          if (firstMatched?.metadata_url) return firstMatched;
           merged.sort((a, b) => {
             if (preferSeries) {
               const diff =

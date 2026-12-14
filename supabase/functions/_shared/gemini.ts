@@ -2,9 +2,9 @@ export const MIN_AI_CATEGORY_CONFIDENCE = 0.85;
 
 const GEMINI_API_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_TEXT_MODEL = "gemini-4-hydrogen";
-const DEFAULT_VISION_MODEL = "gemini-4-hydrogen";
-const FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_VISION_MODEL = "gemini-3.5-flash-lite";
+const FALLBACK_MODELS = ["gemini-flash-lite-latest", "gemini-3-flash-preview"];
 
 export type GeminiCategoryOption = {
   id: string;
@@ -99,16 +99,7 @@ export async function callGeminiJson<T>({
     });
   }
 
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const combinedSignal =
-    signal && "any" in AbortSignal
-      ? AbortSignal.any([signal, timeoutSignal])
-      : signal || timeoutSignal;
-
-  const modelsToTry =
-    chosenModel === FALLBACK_MODEL
-      ? [chosenModel]
-      : [chosenModel, FALLBACK_MODEL];
+  const modelsToTry = Array.from(new Set([chosenModel, ...FALLBACK_MODELS]));
 
   const bodyJson = JSON.stringify({
     contents: [{ role: "user", parts }],
@@ -119,6 +110,12 @@ export async function callGeminiJson<T>({
   });
 
   for (const activeModel of modelsToTry) {
+    if (signal?.aborted) return null;
+    const perAttemptTimeout = AbortSignal.timeout(timeoutMs);
+    const attemptSignal =
+      signal && "any" in AbortSignal
+        ? AbortSignal.any([signal, perAttemptTimeout])
+        : signal || perAttemptTimeout;
     try {
       const response = await fetch(
         `${GEMINI_API_BASE}/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -126,7 +123,7 @@ export async function callGeminiJson<T>({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: bodyJson,
-          signal: combinedSignal,
+          signal: attemptSignal,
         },
       );
       if (!response.ok) {
@@ -136,7 +133,10 @@ export async function callGeminiJson<T>({
         if (
           response.status === 404 ||
           response.status === 429 ||
-          response.status === 503
+          response.status === 500 ||
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504
         ) {
           continue;
         }
@@ -152,13 +152,20 @@ export async function callGeminiJson<T>({
           ?.map((p) => p.text ?? "")
           .join("") ?? "";
       const parsed = extractJsonFromGeminiText(text);
-      return parsed && typeof parsed === "object" ? (parsed as T) : null;
+      const unwrapped =
+        Array.isArray(parsed) && parsed[0] && typeof parsed[0] === "object"
+          ? parsed[0]
+          : parsed;
+      return unwrapped && typeof unwrapped === "object"
+        ? (unwrapped as T)
+        : null;
     } catch (err) {
       console.warn(
         `[gemini] request failed for ${activeModel}:`,
         err instanceof Error ? err.message : "unknown",
       );
-      return null;
+      if (signal?.aborted) return null;
+      continue;
     }
   }
   return null;
@@ -287,6 +294,41 @@ export function isThinMovieDescription(description: string): boolean {
   return false;
 }
 
+export function isJunkMovieTitle(raw: string, url = ""): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length < 2) return true;
+  if (/^\d{4,}$/.test(trimmed)) return true;
+  if (/^(?:https?:\/\/|www\.)/i.test(trimmed)) return true;
+  if (
+    /^(?:tiktok|threads|instagram|youtube|vimeo|facebook|google|cloudflare|make your day|attention required|just a moment|access denied)$/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (url && /^[a-z0-9_-]{8,}$/i.test(trimmed)) {
+    const hasIdCue = /\d|_/.test(trimmed);
+    if (hasIdCue && url.toLowerCase().includes(trimmed.toLowerCase())) {
+      return true;
+    }
+    try {
+      const parsed = new URL(url);
+      const isSocial = /(?:^|\.)(threads\.com|threads\.net|instagram\.com|tiktok\.com|youtu\.be|youtube\.com)$/i.test(
+        parsed.hostname,
+      );
+      if (
+        isSocial &&
+        parsed.pathname.split("/").filter(Boolean).includes(trimmed)
+      ) {
+        return true;
+      }
+    } catch {
+      /* ignore invalid URL */
+    }
+  }
+  return false;
+}
+
 export async function refineMovieWithGemini({
   url,
   title,
@@ -307,6 +349,7 @@ export async function refineMovieWithGemini({
   year: number | null;
   synopsis_uk: string;
   genres: string[];
+  is_series: boolean | null;
 } | null> {
   const combined = `${title} ${description} ${pageText ?? ""}`.trim();
   const hasUrlSlug = Boolean(url && url.trim().length > 10);
@@ -319,15 +362,18 @@ export async function refineMovieWithGemini({
     description ? `Raw description: ${description.slice(0, 1000)}` : "",
     pageText ? `Page excerpt:\n${pageText.slice(0, 2200)}` : "",
     `Rules:`,
-    `- Strip hashtags, clickbait, SEO/streaming phrases ("дивитися онлайн", "огляд", "трейлер", "1 сезон", "назва фільму", "part 1", etc.).`,
+    `- Ignore author/channel/account names in Raw title (for example "Автор (@handle) у додатку Threads", "... on Instagram", "... on TikTok"). Look for the movie or TV series actually recommended or discussed in Raw description / Page excerpt.`,
+    `- Strip hashtags, clickbait, SEO/streaming phrases ("дивитися онлайн", "огляд", "трейлер", "1 сезон", "дорама", "всі серії", "назва фільму", "part 1", etc.).`,
+    `- NEVER return a video ID, post ID, URL slug token, or number as the movie title. If no specific movie or series is clearly named or identifiable, return empty "title": "".`,
     `- If raw title/description are empty (page blocked), decode the URL slug accurately: convert transliterated Ukrainian/Russian words properly (e.g. "svitlotin" -> "Світлотінь"), strip numeric IDs, season suffixes ("1-sezon"), and file extensions.`,
     `- "title": canonical Ukrainian title (or original if no Ukrainian localization exists). Clean, without year or season suffix.`,
-    `- "original_title": original English/native title if known (empty string if unsure — NEVER guess a different movie/show!).`,
+    `- "original_title": original English/native title ONLY if directly stated in the text or accurately known for this exact work — NEVER translate the Ukrainian title literally into English! Return "" if unsure.`,
     `- "year": release year (integer 1900..2035 or null).`,
+    `- "is_series": true for TV series / miniseries / dorama / anime series, false for feature films, null if unknown.`,
     `- "synopsis_uk": concise 2-3 sentence plot synopsis in natural Ukrainian (no spoilers, no cast-only filler; empty string if unsure).`,
     `- "genres": 2-4 accurate Ukrainian genres chosen from: ${UKRAINIAN_MOVIE_GENRES.join(", ")}.`,
-    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "synopsis_uk": "", "genres": []}.`,
-    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "synopsis_uk": string, "genres": string[]}`,
+    `- If no specific movie or series can be identified, return {"title": "", "original_title": "", "year": null, "is_series": null, "synopsis_uk": "", "genres": []}.`,
+    `- Return JSON ONLY: {"title": string, "original_title": string, "year": number | null, "is_series": boolean | null, "synopsis_uk": string, "genres": string[]}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -336,31 +382,42 @@ export async function refineMovieWithGemini({
     title?: unknown;
     original_title?: unknown;
     year?: unknown;
+    is_series?: unknown;
     synopsis_uk?: unknown;
     genres?: unknown;
   }>({
     prompt,
-    timeoutMs: 9_000,
+    timeoutMs: 7_000,
     signal,
   });
-  if (!res || typeof res.title !== "string" || !res.title.trim()) return null;
+  if (!res || typeof res.title !== "string") return null;
+  const cleanTitle = res.title.trim().slice(0, 160);
+  if (isJunkMovieTitle(cleanTitle, url)) return null;
   const parsedYear = Number(res.year);
   const year =
     Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2035
       ? parsedYear
       : null;
+  const rawOrig =
+    typeof res.original_title === "string"
+      ? res.original_title.trim().slice(0, 160)
+      : "";
+  const original_title =
+    rawOrig &&
+    rawOrig.toLowerCase() !== cleanTitle.toLowerCase() &&
+    !isJunkMovieTitle(rawOrig, url)
+      ? rawOrig
+      : "";
   return {
-    title: res.title.trim().slice(0, 160),
-    original_title:
-      typeof res.original_title === "string"
-        ? res.original_title.trim().slice(0, 160)
-        : "",
+    title: cleanTitle,
+    original_title,
     year,
     synopsis_uk:
       typeof res.synopsis_uk === "string"
         ? res.synopsis_uk.trim().slice(0, 460)
         : "",
     genres: normalizeUkrainianGenres(res.genres),
+    is_series: typeof res.is_series === "boolean" ? res.is_series : null,
   };
 }
 
@@ -421,7 +478,7 @@ export async function polishMovieWithGemini({
     year?: unknown;
   }>({
     prompt,
-    timeoutMs: 9_000,
+    timeoutMs: 7_000,
     signal,
   });
   if (!res) return null;

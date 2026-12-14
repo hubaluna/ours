@@ -2,7 +2,23 @@ import { parseHTML } from "linkedom";
 import { movieSynopsis } from "./movie-synopsis.ts";
 import { publicUrl } from "./urls.ts";
 import type { LinkMetadata, MovieCandidate } from "./metadata.ts";
+import type { searchJustWatch } from "./justwatch.ts";
 type PageLoader = (url: string) => Promise<{ html: string; url: string }>;
+export type MovieSearchOptions = {
+  justWatch?: typeof searchJustWatch;
+  preferSeries?: boolean;
+  imdbId?: string;
+  signal?: AbortSignal;
+};
+export function imdbIdFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!/(?:^|\.)imdb\.com$/i.test(parsed.hostname)) return "";
+    return parsed.pathname.match(/\/title\/(tt\d{6,10})\b/i)?.[1] ?? "";
+  } catch {
+    return "";
+  }
+}
 const cleanTikTokVideoUrl = (candidate: string): string => {
   const safe = publicUrl(candidate);
   if (!safe) return "";
@@ -298,7 +314,7 @@ export function movieSearchTerms(text: string): string {
       " ",
     )
     .replace(
-      /\b(?:official|final|teaser|trailer|movie|film|review|netflix|hd|4k|tiktok|uakino|uafix|uaflix|hdrezka|eneyida)\b|офіційний|трейлер|огляд|безкоштовно|українською|онлайн|дивитис[яь]|серіал(?:у|ом)?|мультфільм(?:у|ом)?|фільм(?:у|ом)?/gi,
+      /\b(?:official|final|teaser|trailer|movie|film|review|netflix|hd|4k|tiktok|uakino|uafix|uaflix|hdrezka|eneyida)\b|офіційний|трейлер|огляд|безкоштовно|українською|онлайн|дивитис[яь]|всі\s+серії|дорама|міні-?серіал(?:у|ом)?|телесеріал(?:у|ом)?|мультсеріал(?:у|ом)?|серіал(?:у|ом)?|мультфільм(?:у|ом)?|фільм(?:у|ом)?/gi,
       " ",
     )
     .split(/\s[|–—-]\s|\s\/\s|\n/)[0]
@@ -325,8 +341,45 @@ const titlesMatch = (a: string, b: string) => {
     (na === nb || stripLeadingParticle(na) === stripLeadingParticle(nb))
   );
 };
+function isEditDistanceOneOrLess(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0,
+    j = 0,
+    diffs = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      if (++diffs > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  return diffs + (a.length - i) + (b.length - j) <= 1;
+}
+const titlesCloseMatch = (a: string, b: string): boolean => {
+  if (titlesMatch(a, b)) return true;
+  const na = normalized(a);
+  const nb = normalized(b);
+  if (na.length < 6 || nb.length < 6) return false;
+  return (
+    isEditDistanceOneOrLess(na, nb) ||
+    isEditDistanceOneOrLess(
+      stripLeadingParticle(na),
+      stripLeadingParticle(nb),
+    )
+  );
+};
 /** Detect whether a movie candidate represents a TV series / miniseries rather than a feature film. */
 export function isSeriesCandidate(candidate: MovieCandidate): boolean {
+  if (candidate.media_type === "series") return true;
+  if (candidate.media_type === "movie") return false;
   if (candidate.url.includes("tvmaze.com")) return true;
   const intro = candidate.description.slice(0, 320);
   return /серіал|телесеріал|мінісеріал|ситком|\btelevision series\b|\bminiseries\b|\bsitcom\b/i.test(
@@ -401,21 +454,59 @@ export async function movieCandidates(
   query: string,
   load: PageLoader,
   year?: number | null,
+  options?: MovieSearchOptions,
 ): Promise<MovieCandidate[]> {
   const found: MovieCandidate[] = [];
   const pushCandidate = (candidate: MovieCandidate) => {
     if (!candidate.title || !candidate.url) return;
-    if (
-      found.some(
-        (c) =>
-          c.url === candidate.url ||
-          (normalized(c.title) === normalized(candidate.title) &&
-            c.year === candidate.year),
-      )
-    )
+    const existing = found.find(
+      (c) =>
+        c.url === candidate.url ||
+        (candidate.imdb_id && c.imdb_id === candidate.imdb_id) ||
+        (normalized(c.title) === normalized(candidate.title) &&
+          c.year === candidate.year),
+    );
+    if (existing) {
+      if (!existing.image_url && candidate.image_url) {
+        existing.image_url = candidate.image_url;
+      }
+      if (!existing.description && candidate.description) {
+        existing.description = candidate.description;
+      }
+      if (!existing.genres.length && candidate.genres.length) {
+        existing.genres = candidate.genres;
+      }
+      if (!existing.imdb_id && candidate.imdb_id) {
+        existing.imdb_id = candidate.imdb_id;
+      }
+      if (!existing.original_title && candidate.original_title) {
+        existing.original_title = candidate.original_title;
+      }
       return;
+    }
     found.push(candidate);
   };
+  if (options?.justWatch) {
+    const jwHits = await options.justWatch(query, {
+      preferSeries: options.preferSeries,
+      year,
+      imdbId: options.imdbId,
+      signal: options.signal,
+    });
+    for (const hit of jwHits) pushCandidate(hit);
+    const hasStrongJustWatchHit = found.some(
+      (c) =>
+        Boolean(c.image_url) &&
+        c.description.length >= 45 &&
+        /[а-яіїєґ]/i.test(c.description) &&
+        sameYear(c.year, year) &&
+        (!options.preferSeries || isSeriesCandidate(c)) &&
+        (Boolean(options.imdbId && c.imdb_id === options.imdbId) ||
+          titlesCloseMatch(c.title, query) ||
+          Boolean(c.original_title && titlesCloseMatch(c.original_title, query))),
+    );
+    if (hasStrongJustWatchHit) return found.slice(0, 6);
+  }
   const searchWikipedia = async (language: "uk" | "en", term: string) => {
     const api = new URL(`https://${language}.wikipedia.org/w/api.php`);
     for (const [key, value] of Object.entries({
@@ -463,6 +554,7 @@ export async function movieCandidates(
           genres: extractedGenres.length
             ? extractedGenres
             : genreLabels([text.slice(0, 320)]),
+          source: "wikipedia",
         });
       }
     } catch {
@@ -518,6 +610,7 @@ export async function movieCandidates(
             description: text.slice(0, 1800),
             year: extractYear(String(page.title || ""), text),
             genres: genreLabels([text.slice(0, 320)]),
+            source: "wikipedia",
           });
           break;
         } catch {
@@ -604,6 +697,7 @@ export async function movieCandidates(
                   description: String(summaryRes.extract || hit.description || "").slice(0, 1800),
                   year: entYear ?? extractYear(String(summaryRes.title || ""), String(summaryRes.extract || "")),
                   genres: [],
+                  source: "wikipedia",
                 });
                 continue;
               }
@@ -618,6 +712,7 @@ export async function movieCandidates(
             description: String(ent.descriptions?.uk?.value || ent.descriptions?.en?.value || hit.description || ""),
             year: entYear,
             genres: [],
+            source: "wikidata",
           });
         }
       }
@@ -684,6 +779,9 @@ export async function movieCandidates(
               : item?.s || "",
             year: itemYear,
             genres: [],
+            imdb_id: id,
+            media_type: isTv ? "series" : "movie",
+            source: "imdb",
           });
         }
       }
@@ -722,6 +820,8 @@ export async function movieCandidates(
             genres: Array.isArray(show?.genres)
               ? genreLabels(show.genres.map(String))
               : [],
+            media_type: "series",
+            source: "tvmaze",
           });
         }
       }
@@ -775,6 +875,8 @@ export async function movieCandidates(
                 genres: item?.primaryGenreName
                   ? genreLabels([String(item.primaryGenreName)])
                   : [],
+                media_type: media === "tvShow" ? "series" : "movie",
+                source: "itunes",
               });
             }
           }
@@ -842,6 +944,7 @@ export async function enrichMovie(
   metadata: LinkMetadata,
   load: PageLoader,
   query?: string,
+  options?: MovieSearchOptions,
 ): Promise<LinkMetadata> {
   metadata = { ...metadata, description: movieSynopsis(metadata.description) };
   const sourceHost = (() => {
@@ -871,6 +974,7 @@ export async function enrichMovie(
   if (effectiveYear && !metadata.year) {
     metadata = { ...metadata, year: effectiveYear };
   }
+  const preferSeries = options?.preferSeries ?? isSeriesUrl(metadata.source_url);
   const terms = movieSearchTerms(query || metadata.title);
   const altTerms =
     !query && metadata.alternate_title
@@ -880,30 +984,47 @@ export async function enrichMovie(
   const searchList = [...new Set([terms, altTerms].filter((t) => t.length >= 2))];
   const merged: MovieCandidate[] = [];
   for (const term of searchList) {
-    const items = await movieCandidates(term, load, effectiveYear);
+    const items = await movieCandidates(term, load, effectiveYear, {
+      ...options,
+      preferSeries,
+    });
     for (const item of items) {
-      if (
-        !merged.some(
-          (c) =>
-            c.url === item.url ||
-            (normalized(c.title) === normalized(item.title) &&
-              c.year === item.year),
-        )
-      )
+      const existing = merged.find(
+        (c) =>
+          c.url === item.url ||
+          (item.imdb_id && c.imdb_id === item.imdb_id) ||
+          (normalized(c.title) === normalized(item.title) &&
+            c.year === item.year),
+      );
+      if (existing) {
+        if (!existing.image_url && item.image_url) {
+          existing.image_url = item.image_url;
+        }
+        if (!existing.description && item.description) {
+          existing.description = item.description;
+        }
+        if (!existing.genres.length && item.genres.length) {
+          existing.genres = item.genres;
+        }
+      } else {
         merged.push(item);
+      }
     }
     if (
-      effectiveYear &&
       merged.some(
         (c) =>
-          searchList.some((t) => normalized(c.title) === normalized(t)) &&
-          c.year === effectiveYear,
+          Boolean(c.image_url) &&
+          sameYear(c.year, effectiveYear) &&
+          searchList.some(
+            (t) =>
+              titlesMatch(c.title, t) ||
+              Boolean(c.original_title && titlesMatch(c.original_title, t)),
+          ),
       )
     )
       break;
   }
   // When release year is known from the link or page, filter out completely wrong decades (e.g. 1982/1990 for a 2025 film).
-  const preferSeries = isSeriesUrl(metadata.source_url);
   const yearFiltered = effectiveYear
     ? merged.filter((c) => !c.year || Math.abs(c.year - effectiveYear) <= 1)
     : merged;
@@ -916,33 +1037,48 @@ export async function enrichMovie(
   const candidates = ranked.slice(0, 5);
   if (!candidates.length)
     return { ...metadata, movie_query: terms || altTerms, candidates: [] };
-  const exact = candidates.filter((c) =>
-    searchList.some((t) => titlesMatch(c.title, t)),
-  );
-  const imdbFallback =
-    !exact.length
-      ? (preferSeries
-          ? candidates.find(
-              (c) =>
-                c.url.includes("imdb.com/title/") &&
-                c.image_url &&
-                isSeriesCandidate(c),
-            )
-          : undefined) ??
-        candidates.find(
-          (c) => c.url.includes("imdb.com/title/") && c.image_url,
-        )
-      : undefined;
-  const match =
+  const imdbIdMatch = options?.imdbId
+    ? candidates.find(
+        (c) => c.imdb_id?.toLowerCase() === options.imdbId!.toLowerCase(),
+      )
+    : undefined;
+  const matchesSearch = (
+    c: MovieCandidate,
+    matcher: (a: string, b: string) => boolean,
+  ) =>
+    searchList.some(
+      (t) =>
+        matcher(c.title, t) ||
+        Boolean(c.original_title && matcher(c.original_title, t)),
+    );
+  const exact = candidates.filter((c) => matchesSearch(c, titlesMatch));
+  const closeJustWatch = !exact.length
+    ? candidates.filter(
+        (c) => c.source === "justwatch" && matchesSearch(c, titlesCloseMatch),
+      )
+    : [];
+  const exactPool = exact.length ? exact : closeJustWatch;
+  const pickFromPool = (pool: MovieCandidate[]) =>
     (effectiveYear && preferSeries
-      ? exact.find((c) => c.year === effectiveYear && isSeriesCandidate(c))
+      ? pool.find((c) => c.year === effectiveYear && isSeriesCandidate(c))
       : undefined) ??
-    (effectiveYear ? exact.find((c) => c.year === effectiveYear) : undefined) ??
-    (preferSeries ? exact.find((c) => isSeriesCandidate(c)) : undefined) ??
-    exact.find(
+    (effectiveYear ? pool.find((c) => c.year === effectiveYear) : undefined) ??
+    (preferSeries ? pool.find((c) => isSeriesCandidate(c)) : undefined) ??
+    pool.find(
       (c) => !effectiveYear || !c.year || Math.abs(c.year - effectiveYear) <= 1,
-    ) ??
-    imdbFallback;
+    );
+  const imdbFallback = !exactPool.length
+    ? (preferSeries
+        ? candidates.find(
+            (c) =>
+              c.url.includes("imdb.com/title/") &&
+              c.image_url &&
+              isSeriesCandidate(c),
+          )
+        : undefined) ??
+      candidates.find((c) => c.url.includes("imdb.com/title/") && c.image_url)
+    : undefined;
+  const match = imdbIdMatch ?? pickFromPool(exactPool) ?? imdbFallback;
   if (!match)
     return { ...metadata, movie_query: terms || altTerms, candidates };
   const fetchedPlot = movieSynopsis(await moviePlot(match, load));
@@ -951,15 +1087,18 @@ export async function enrichMovie(
     !/^(?:дивитися|дивитись|смотреть)(?:\s|$)/i.test(metadata.description) &&
     /[а-яіїєґ]/i.test(metadata.description) &&
     !/[а-яіїєґ]/i.test(fetchedPlot);
-  const badge = match.url.includes("wikipedia.org")
-    ? "Wikipedia"
-    : match.url.includes("wikidata.org")
-      ? "Wikidata"
-      : match.url.includes("imdb.com")
-        ? "IMDb"
-        : match.url.includes("tvmaze.com")
-          ? "TVMaze"
-          : "Apple TV";
+  const badge =
+    match.source === "justwatch"
+      ? "JustWatch"
+      : match.url.includes("wikipedia.org")
+        ? "Wikipedia"
+        : match.url.includes("wikidata.org")
+          ? "Wikidata"
+          : match.url.includes("imdb.com")
+            ? "IMDb"
+            : match.url.includes("tvmaze.com")
+              ? "TVMaze"
+              : "Apple TV";
   const fallbackPoster =
     match.image_url ||
     candidates.find(
@@ -983,9 +1122,11 @@ export async function enrichMovie(
     !/[а-яіїєґ]/i.test(match.title) &&
     (match === imdbFallback ||
       (Boolean(altTerms) && normalized(match.title) === normalized(altTerms)));
+  const altTitle = match.original_title || metadata.alternate_title || "";
   return {
     ...metadata,
     title: keepUkrainianTitle ? metadata.title : match.title,
+    ...(altTitle ? { alternate_title: altTitle } : {}),
     description: keepUkrainianDesc
       ? metadata.description
       : fetchedPlot || metadata.description,

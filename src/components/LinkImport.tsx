@@ -21,7 +21,7 @@ import {
 import type { NewShopping } from "../lib/types";
 import { groceryCatalogCategory } from "../lib/grocery-catalog";
 import { movieSynopsis } from "../../supabase/functions/_shared/movie-synopsis";
-import { normalizeImportUrl } from "../../supabase/functions/_shared/urls";
+import { normalizeImportUrl, publicUrl } from "../../supabase/functions/_shared/urls";
 import { isGenericTikTokTitle } from "../../supabase/functions/_shared/movie-search";
 import {
   needsClientMovieRefresh,
@@ -105,10 +105,16 @@ export function LinkImport({
       const currentKind = overrideKind ?? activeKind;
       setBusy(true);
       setError("");
-      const normalizedUrl = targetUrl.trim()
+      const normalizedCandidate = targetUrl.trim()
         ? normalizeImportUrl(targetUrl)
         : "";
-      if (normalizedUrl && normalizedUrl !== targetUrl) setUrl(normalizedUrl);
+      const validUrl = normalizedCandidate ? publicUrl(normalizedCandidate) : "";
+      const effectiveMovieQuery =
+        currentKind === "movie"
+          ? movieQuery.trim() || (!validUrl ? targetUrl.trim() : "")
+          : "";
+      const normalizedUrl = validUrl || (currentKind === "movie" ? "" : normalizedCandidate);
+      if (validUrl && validUrl !== targetUrl) setUrl(validUrl);
       try {
         if (supabase) {
           const requestBody = {
@@ -116,8 +122,8 @@ export function LinkImport({
               normalizedUrl ||
               (currentKind === "movie" ? "https://uk.wikipedia.org/" : ""),
             kind: currentKind,
-            ...(currentKind === "movie" && movieQuery.trim()
-              ? { query: movieQuery.trim() }
+            ...(currentKind === "movie" && effectiveMovieQuery
+              ? { query: effectiveMovieQuery }
               : {}),
           };
 
@@ -140,7 +146,8 @@ export function LinkImport({
             }
             if (
               currentKind === "movie" &&
-              !movieQuery.trim() &&
+              !effectiveMovieQuery &&
+              !(payload.metadata_url && payload.image_url) &&
               needsClientMovieRefresh(payload, normalizedUrl)
             ) {
               const refreshed = await resolveMovieClientSide(normalizedUrl);
@@ -155,7 +162,7 @@ export function LinkImport({
             }
             receive(payload, currentKind);
             if (currentKind === "movie" && !movieQuery)
-              setMovieQuery(payload.movie_query || "");
+              setMovieQuery(payload.movie_query || effectiveMovieQuery || "");
           };
 
           const client = supabase;
@@ -213,15 +220,15 @@ export function LinkImport({
         if (currentKind === "movie") {
           let fallback = await resolveMovieClientSide(
             normalizedUrl,
-            movieQuery,
+            effectiveMovieQuery,
           );
           if (fallback) {
             if (!fallback.image_url && result?.image_url) {
               fallback = { ...fallback, image_url: result.image_url };
             }
             receive(fallback, currentKind);
-            if (!movieQuery && fallback.movie_query)
-              setMovieQuery(fallback.movie_query);
+            if (!movieQuery && (fallback.movie_query || effectiveMovieQuery))
+              setMovieQuery(fallback.movie_query || effectiveMovieQuery);
             return;
           }
         }
@@ -571,13 +578,19 @@ export function LinkImport({
                           year: candidate.year,
                           genres: candidate.genres,
                           metadata_url: candidate.url,
-                          provider: candidate.url.includes("wikipedia.org")
-                            ? "Wikipedia"
-                            : candidate.url.includes("wikidata.org")
-                              ? "Wikidata"
-                              : candidate.url.includes("tvmaze.com")
-                                ? "TVMaze"
-                                : "Вебсторінка",
+                          provider:
+                            candidate.source === "justwatch" ||
+                            candidate.url.includes("justwatch.com")
+                              ? "JustWatch"
+                              : candidate.url.includes("wikipedia.org")
+                                ? "Wikipedia"
+                                : candidate.url.includes("wikidata.org")
+                                  ? "Wikidata"
+                                  : candidate.url.includes("imdb.com")
+                                    ? "IMDb"
+                                    : candidate.url.includes("tvmaze.com")
+                                      ? "TVMaze"
+                                      : "Вебсторінка",
                         })
                       }
                     >

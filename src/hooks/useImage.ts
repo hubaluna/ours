@@ -498,6 +498,16 @@ export function optimizeExternalImageUrl(
       return trimmed;
     }
 
+    // JustWatch: use s332 in movie list thumbnails instead of s592/s718
+    if (host === "images.justwatch.com" && variant === "thumb") {
+      const nextPath = parsed.pathname.replace(/\/s(?:592|718)\//i, "/s332/");
+      if (nextPath !== parsed.pathname) {
+        parsed.pathname = nextPath;
+        return parsed.toString();
+      }
+      return trimmed;
+    }
+
     // IMDb / Amazon posters: resize full _V1_.jpg down to UX360 / UX600
     if (host === "m.media-amazon.com") {
       const targetPx = variant === "detail" ? 600 : 360;

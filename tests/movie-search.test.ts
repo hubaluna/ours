@@ -1,9 +1,15 @@
 import { it, expect } from "vitest";
 import { vi } from "vitest";
 import {
+  formatJustWatchPoster,
+  mapJustWatchGenres,
+  searchJustWatch,
+} from "../supabase/functions/_shared/justwatch";
+import {
   movieSearchTerms,
   movieTitleFromUrl,
   movieYearFromUrl,
+  imdbIdFromUrl,
   isSeriesUrl,
   enrichMovie,
   tiktokMetadata,
@@ -563,4 +569,169 @@ it("strips season suffixes, transliterates Ukrainian DLE slugs, and auto-resolve
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("resolves Ukrainian movie titles, genres, posters, and IMDb links quickly via JustWatch", async () => {
+  expect(
+    formatJustWatchPoster("/poster/358452723/{profile}/.{format}", "s592"),
+  ).toBe("https://images.justwatch.com/poster/358452723/s592/.jpg");
+  expect(formatJustWatchPoster("")).toBe("");
+
+  expect(
+    mapJustWatchGenres([
+      { shortName: "cmy", translation: "Комедія" },
+      { shortName: "eur", translation: "Зроблено в Європі" },
+      { shortName: "crm", translation: "Детектив" },
+      { shortName: "drm", translation: "Драма" },
+    ]),
+  ).toEqual(["Комедія", "Детектив", "Драма"]);
+
+  expect(imdbIdFromUrl("https://www.imdb.com/title/tt37214564/?ref_=fn")).toBe(
+    "tt37214564",
+  );
+  expect(imdbIdFromUrl("https://uakino.best/seriesss/123.html")).toBe("");
+
+  expect(
+    parseMetadata(
+      "<title>Серіал Диявольський план дорама 1 сезон дивитися онлайн українською всі серії безкоштовно</title>",
+      "https://uafix.net/serials/dijavolskij-plan/sezon-1/",
+      "movie",
+    ).title,
+  ).toBe("Диявольський план");
+
+  const jwFetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || "{}")) as {
+      variables?: { searchQuery?: string };
+    };
+    const q = body.variables?.searchQuery || "";
+    if (/світлотін/i.test(q) || /chiaroscuro/i.test(q)) {
+      return Response.json({
+        data: {
+          popularTitles: {
+            edges: [
+              {
+                node: {
+                  id: "ts517308",
+                  objectType: "SHOW",
+                  content: {
+                    title: "Світлотінь",
+                    originalTitle: "ChiaroScuro",
+                    fullPath: "/ua/serial/svitlotin",
+                    originalReleaseYear: 2026,
+                    shortDescription:
+                      "У римському музеї знаходять тіло жертви. Мистецтвознавець застосовує свою інтуїцію та навички, щоб допомогти поліції розкрити вбивство.",
+                    posterUrl: "/poster/358452723/{profile}/.{format}",
+                    genres: [
+                      { shortName: "cmy" },
+                      { shortName: "crm" },
+                      { shortName: "drm" },
+                    ],
+                    externalIds: { imdbId: "tt37214564" },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (/bear|ведмідь/i.test(q)) {
+      return Response.json({
+        data: {
+          popularTitles: {
+            edges: [
+              {
+                node: {
+                  id: "ts301",
+                  objectType: "SHOW",
+                  content: {
+                    title: "Ведмідь",
+                    originalTitle: "The Bear",
+                    fullPath: "/ua/serial/the-bear",
+                    originalReleaseYear: 2022,
+                    shortDescription:
+                      "Молодий шеф-кухар зі світу високої кухні повертається до Чикаго, щоб керувати сімейним закладом.",
+                    posterUrl: "/poster/346903971/{profile}/.{format}",
+                    genres: [{ shortName: "cmy" }, { shortName: "drm" }],
+                    externalIds: { imdbId: "tt14452776" },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      });
+    }
+    return Response.json({ data: { popularTitles: { edges: [] } } });
+  });
+
+  const directJw = await searchJustWatch("Світлотін", {
+    preferSeries: true,
+    fetcher: jwFetcher as unknown as typeof fetch,
+  });
+  expect(directJw).toHaveLength(1);
+  expect(directJw[0]).toMatchObject({
+    title: "Світлотінь",
+    original_title: "ChiaroScuro",
+    year: 2026,
+    genres: ["Комедія", "Детектив", "Драма"],
+    image_url: "https://images.justwatch.com/poster/358452723/s592/.jpg",
+    imdb_id: "tt37214564",
+    media_type: "series",
+    source: "justwatch",
+  });
+
+  const mockLoad = vi.fn(async () => ({ url: "", html: "{}" }));
+  const scopedJw = (
+    q: string,
+    opts?: Parameters<typeof searchJustWatch>[1],
+  ) => searchJustWatch(q, { ...opts, fetcher: jwFetcher as unknown as typeof fetch });
+
+  // Typo/DLE stem match ("Світлотін" -> "Світлотінь") without hitting Wiki/IMDb
+  const svitlotin = await enrichMovie(
+    parseMetadata(
+      "<html></html>",
+      "https://uakino.best/seriesss/comedy_series/37148-svitlotin-1-sezon.html",
+      "movie",
+    ),
+    mockLoad,
+    "Світлотін",
+    { justWatch: scopedJw, preferSeries: true },
+  );
+  expect(svitlotin.title).toBe("Світлотінь");
+  expect(svitlotin.year).toBe(2026);
+  expect(svitlotin.genres).toEqual(["Комедія", "Детектив", "Драма"]);
+  expect(svitlotin.image_url).toBe(
+    "https://images.justwatch.com/poster/358452723/s592/.jpg",
+  );
+  expect(svitlotin.metadata_url).toBe("https://www.imdb.com/title/tt37214564/");
+  expect(mockLoad).not.toHaveBeenCalled();
+
+  // Original English title match ("The Bear" -> Ukrainian "Ведмідь")
+  const bear = await enrichMovie(
+    parseMetadata("<html></html>", "https://uk.wikipedia.org/", "movie"),
+    mockLoad,
+    "The Bear",
+    { justWatch: scopedJw },
+  );
+  expect(bear.title).toBe("Ведмідь");
+  expect(bear.year).toBe(2022);
+  expect(bear.genres).toEqual(["Комедія", "Драма"]);
+
+  // Direct IMDb ID match
+  const byImdb = await enrichMovie(
+    {
+      ...parseMetadata(
+        "<html></html>",
+        "https://www.imdb.com/title/tt37214564/",
+        "movie",
+      ),
+      title: "ChiaroScuro",
+    },
+    mockLoad,
+    "ChiaroScuro",
+    { justWatch: scopedJw, imdbId: "tt37214564", preferSeries: true },
+  );
+  expect(byImdb.title).toBe("Світлотінь");
+  expect(byImdb.genres).toEqual(["Комедія", "Детектив", "Драма"]);
 });

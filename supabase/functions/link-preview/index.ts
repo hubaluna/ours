@@ -9,10 +9,14 @@ import {
   type LinkMetadata,
   publicUrl,
 } from "../_shared/metadata.ts";
+import { searchJustWatch } from "../_shared/justwatch.ts";
 import {
   enrichMovie,
+  imdbIdFromUrl,
+  isGenericTikTokTitle,
   isSeriesCandidate,
   isSeriesUrl,
+  type MovieSearchOptions,
   movieTitleFromUrl,
   movieYearFromUrl,
   resolveTikTokUrl,
@@ -22,6 +26,7 @@ import { fetchPublicPage } from "../_shared/fetch-page.ts";
 import { createPreviewHandler } from "../_shared/preview-handler.ts";
 import {
   hasGeminiKey,
+  isJunkMovieTitle,
   isThinMovieDescription,
   looksUkrainianText,
   parseRecipeTextWithGemini,
@@ -85,8 +90,14 @@ const cleanPreviewImage = (raw: string): string => {
 };
 
 const hasMessyMovieTitle = (title: string): boolean =>
-  /(?:дивитися|дивитись|смотреть)\s+онлайн|онлайн\s+українською|\b(?:\d+\s*сезон|season\s*\d+)\b|[|•]/i.test(
+  /(?:дивитися|дивитись|смотреть)\s+онлайн|онлайн\s+українською|\b(?:\d+\s*сезон|season\s*\d+|дорама|всі\s+серії)\b|[|•]/i.test(
     title,
+  );
+
+const isSocialAuthorTitle = (title: string): boolean =>
+  isGenericTikTokTitle(title) ||
+  /\(@[^)]+\)\s*(?:у додатку Threads|on Threads|•\s*Instagram|на Instagram)/i.test(
+    title.trim(),
   );
 
 const origins = (
@@ -134,6 +145,13 @@ Deno.serve(
         );
       };
       const read = (target: string) => fetchPublicPage(target, resolve, signal);
+      const movieOpts = (
+        extra?: Partial<MovieSearchOptions>,
+      ): MovieSearchOptions => ({
+        justWatch: searchJustWatch,
+        signal,
+        ...extra,
+      });
 
       const polishMovieFinal = async (
         current: LinkMetadata,
@@ -190,6 +208,7 @@ Deno.serve(
         current: LinkMetadata,
         rawUrl: string,
         pageText?: string,
+        extraOpts?: Partial<MovieSearchOptions>,
       ): Promise<LinkMetadata> => {
         if (!hasGeminiKey()) {
           return {
@@ -197,7 +216,9 @@ Deno.serve(
             image_url: cleanPreviewImage(current.image_url),
           };
         }
+        const socialAuthor = isSocialAuthorTitle(current.title);
         const needsLookup =
+          socialAuthor ||
           !current.metadata_url ||
           !cleanPreviewImage(current.image_url) ||
           hasMessyMovieTitle(current.title);
@@ -213,19 +234,39 @@ Deno.serve(
           signal,
         });
         if (!ai?.title) {
-          return polishMovieFinal(current, rawUrl);
+          return socialAuthor
+            ? {
+                ...current,
+                title: "",
+                description: "",
+                image_url: cleanPreviewImage(current.image_url),
+              }
+            : polishMovieFinal(current, rawUrl);
         }
+        const alt =
+          ai.original_title &&
+          ai.original_title.toLowerCase() !== ai.title.toLowerCase()
+            ? ai.original_title
+            : current.alternate_title;
+        const preferSeries =
+          ai.is_series ??
+          extraOpts?.preferSeries ??
+          (isSeriesUrl(rawUrl) ? true : undefined);
+        const seedDesc = socialAuthor
+          ? ai.synopsis_uk || ""
+          : current.description || ai.synopsis_uk;
         const enriched = await enrichMovie(
           {
             ...current,
             title: ai.title,
-            alternate_title: ai.original_title || current.alternate_title,
+            alternate_title: alt,
             year: current.year ?? ai.year,
-            description: current.description || ai.synopsis_uk,
+            description: seedDesc,
             genres: current.genres.length ? current.genres : ai.genres,
           },
           read,
           ai.title,
+          movieOpts({ ...extraOpts, preferSeries }),
         );
         const merged: LinkMetadata = {
           ...enriched,
@@ -234,21 +275,18 @@ Deno.serve(
               ? enriched.title
               : ai.title,
           alternate_title:
-            ai.original_title ||
-            enriched.alternate_title ||
-            current.alternate_title,
+            alt || enriched.alternate_title || current.alternate_title,
           movie_query: enriched.movie_query || ai.title,
           year: enriched.year ?? ai.year,
           image_url:
             cleanPreviewImage(enriched.image_url) ||
-            cleanPreviewImage(current.image_url),
+            (socialAuthor ? "" : cleanPreviewImage(current.image_url)),
           description:
             (!isThinMovieDescription(enriched.description)
               ? enriched.description
               : "") ||
             ai.synopsis_uk ||
-            enriched.description ||
-            current.description,
+            (socialAuthor ? "" : enriched.description || current.description),
           genres:
             enriched.genres.length &&
             enriched.genres.every((g) => looksUkrainianText(g))
@@ -258,8 +296,8 @@ Deno.serve(
                 : enriched.genres,
         };
         return polishMovieFinal(merged, rawUrl, {
-          title: current.title,
-          description: current.description,
+          title: socialAuthor ? ai.title : current.title,
+          description: socialAuthor ? ai.synopsis_uk : current.description,
         });
       };
 
@@ -397,8 +435,67 @@ Deno.serve(
       const host = new URL(url).hostname;
       let metadata = parseMetadata("<html></html>", url, kind);
       if (kind === "movie" && query?.trim()) {
-        const enriched = await enrichMovie(metadata, read, query);
+        const enriched = await enrichMovie(
+          metadata,
+          read,
+          query.trim(),
+          movieOpts(),
+        );
         return polishMovieFinal(enriched, url, { title: query.trim() });
+      }
+      const directImdbId = kind === "movie" ? imdbIdFromUrl(url) : "";
+      if (kind === "movie" && directImdbId) {
+        try {
+          const imdbRaw = JSON.parse(
+            (
+              await read(
+                `https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(directImdbId)}.json`,
+              )
+            ).html,
+          ) as {
+            d?: Array<{
+              id?: string;
+              l?: string;
+              q?: string;
+              qid?: string;
+              y?: number;
+              i?: { imageUrl?: string };
+            }>;
+          };
+          const item =
+            imdbRaw.d?.find((entry) => entry.id === directImdbId) ??
+            imdbRaw.d?.[0];
+          const imdbTitle = String(item?.l || "").trim();
+          if (imdbTitle) {
+            const kindLabel = String(item?.q || item?.qid || "").toLowerCase();
+            const isTv = /series|miniseries|mini|tv/i.test(kindLabel);
+            const rawImg = String(item?.i?.imageUrl || "");
+            const sizedImg = rawImg.includes("._V1_.")
+              ? rawImg.replace("._V1_.", "._V1_UX600_.")
+              : rawImg;
+            const itemYear =
+              typeof item?.y === "number" && item.y >= 1900 && item.y <= 2035
+                ? item.y
+                : null;
+            const seed: LinkMetadata = {
+              ...metadata,
+              title: imdbTitle.slice(0, 160),
+              alternate_title: imdbTitle.slice(0, 160),
+              year: itemYear,
+              image_url: cleanPreviewImage(sizedImg),
+              provider: "IMDb",
+            };
+            const enriched = await enrichMovie(
+              seed,
+              read,
+              imdbTitle,
+              movieOpts({ imdbId: directImdbId, preferSeries: isTv }),
+            );
+            return polishMovieFinal(enriched, url, { title: imdbTitle });
+          }
+        } catch {
+          /* Fall back to standard movie resolution below. */
+        }
       }
       if (kind === "recipe" && /(^|\.)tiktok\.com$/.test(host)) {
         try {
@@ -513,15 +610,21 @@ Deno.serve(
           const value = JSON.parse((await read(oembedQuery)).html);
           const oembedTitle = String(value.title || "").trim();
           const oembedDesc = String(value.description || "").trim();
+          const rawVideoTitle = (oembedTitle || metadata.title).slice(0, 160);
+          const rawVideoDesc = (
+            oembedDesc ||
+            metadata.description ||
+            oembedTitle
+          ).slice(0, 1000);
           metadata = {
             ...metadata,
             source_url: target || metadata.source_url,
-            title: (oembedTitle || metadata.title).slice(0, 160),
-            description: (
-              oembedDesc ||
-              metadata.description ||
-              oembedTitle
-            ).slice(0, 1000),
+            title: isGenericTikTokTitle(rawVideoTitle) ? "" : rawVideoTitle,
+            description:
+              isGenericTikTokTitle(rawVideoDesc) ||
+              isJunkMovieTitle(rawVideoDesc, target || url)
+                ? ""
+                : rawVideoDesc,
             image_url:
               cleanPreviewImage(value.thumbnail_url || "") ||
               cleanPreviewImage(metadata.image_url),
@@ -530,54 +633,85 @@ Deno.serve(
         } catch {
           /* Offer a title search if the video provider refuses access. */
         }
-        const enriched = await enrichMovie(metadata, read);
+        if (!metadata.title.trim() && !metadata.description.trim()) {
+          return {
+            ...metadata,
+            title: "",
+            description: "",
+            movie_query: "",
+            candidates: [],
+          };
+        }
+        const enriched = await enrichMovie(metadata, read, undefined, movieOpts());
         return enhanceMovieWithAi(enriched, target || url);
       }
       if (kind === "movie") {
         try {
           const page = await read(url);
           metadata = parseMetadata(page.html, page.url, kind);
-          const pageText = extractPageText(page.html, 2500);
+          const pageText = extractPageText(page.html, 2000);
+          const finalUrl = page.url || url;
+          const preferSeries = isSeriesUrl(finalUrl) ? true : undefined;
           const isSocialHost =
             /(?:^|\.)(threads\.com|threads\.net|instagram\.com|youtube\.com|youtu\.be|vimeo\.com|tiktok\.com)$/i.test(
-              new URL(page.url || url).hostname,
+              new URL(finalUrl).hostname,
             );
-          if (isSocialHost && hasGeminiKey()) {
-            return enhanceMovieWithAi(metadata, page.url || url, pageText);
+          if (
+            (isSocialHost || isSocialAuthorTitle(metadata.title)) &&
+            hasGeminiKey()
+          ) {
+            if (
+              !metadata.description.trim() &&
+              !pageText.trim() &&
+              isSocialAuthorTitle(metadata.title)
+            ) {
+              return {
+                ...metadata,
+                title: "",
+                description: "",
+                movie_query: "",
+                candidates: [],
+              };
+            }
+            return enhanceMovieWithAi(metadata, finalUrl, pageText, {
+              preferSeries,
+            });
           }
-          const enriched = await enrichMovie(metadata, read);
-          return enhanceMovieWithAi(enriched, page.url || url, pageText);
+          const enriched = await enrichMovie(
+            metadata,
+            read,
+            undefined,
+            movieOpts({ preferSeries }),
+          );
+          if (enriched.metadata_url && cleanPreviewImage(enriched.image_url)) {
+            return polishMovieFinal(enriched, finalUrl);
+          }
+          return enhanceMovieWithAi(enriched, finalUrl, pageText, {
+            preferSeries,
+          });
         } catch {
           const guesses = movieTitleFromUrl(url);
           const urlYear = movieYearFromUrl(url);
           const preferSeries = isSeriesUrl(url);
           const merged: NonNullable<typeof metadata.candidates> = [];
           let firstMatched: typeof metadata | null = null;
-          for (const guess of guesses.slice(0, 3)) {
+          for (const guess of guesses.slice(0, 2)) {
             const enriched = await enrichMovie(
               { ...metadata, title: guess, year: urlYear },
               read,
               guess,
+              movieOpts({ preferSeries: preferSeries || undefined }),
             );
-            if (enriched.metadata_url && !firstMatched) firstMatched = enriched;
-            if (
-              enriched.metadata_url &&
-              (urlYear ||
-                (preferSeries &&
-                  enriched.candidates?.some(
-                    (c) =>
-                      c.url === enriched.metadata_url && isSeriesCandidate(c),
-                  )))
-            ) {
+            if (enriched.metadata_url) {
               return polishMovieFinal(enriched, url, { title: guess });
+            }
+            if (!firstMatched && enriched.candidates?.length) {
+              firstMatched = enriched;
             }
             for (const item of enriched.candidates || []) {
               if (!merged.some((existing) => existing.url === item.url))
                 merged.push(item);
             }
-          }
-          if (firstMatched && merged.length === 1) {
-            return polishMovieFinal(firstMatched, url);
           }
           if (hasGeminiKey()) {
             const aiResolved = await enhanceMovieWithAi(
@@ -587,6 +721,8 @@ Deno.serve(
                 year: urlYear,
               },
               url,
+              undefined,
+              { preferSeries: preferSeries || undefined },
             );
             if (
               aiResolved.metadata_url ||
@@ -595,7 +731,7 @@ Deno.serve(
               return aiResolved;
             }
           }
-          if (firstMatched) return firstMatched;
+          if (firstMatched?.metadata_url) return firstMatched;
           merged.sort((a, b) => {
             if (preferSeries) {
               const diff =

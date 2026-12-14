@@ -7,6 +7,7 @@ const files = [
   "_shared/url-safety.ts",
   "_shared/fetch-page.ts",
   "_shared/preview-handler.ts",
+  "_shared/justwatch.ts",
   "_shared/movie-search.ts",
   "_shared/movie-synopsis.ts",
   "_shared/gemini.ts",

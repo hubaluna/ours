@@ -22,11 +22,15 @@ export type LinkMetadata = {
 };
 export type MovieCandidate = {
   title: string;
+  original_title?: string;
   url: string;
   image_url: string;
   description: string;
   year: number | null;
   genres: string[];
+  imdb_id?: string;
+  media_type?: "movie" | "series";
+  source?: "justwatch" | "wikipedia" | "wikidata" | "imdb" | "tvmaze" | "itunes";
 };
 export { publicUrl } from "./urls.ts";
 import { publicUrl } from "./urls.ts";
@@ -200,7 +204,16 @@ export function parseMetadata(
         /^(?:дивитися\s+(?:онлайн\s+)?)?(?:фільм|серіал|мультфільм|мультсеріал|аніме)\s+/i,
         "",
       )
+      .replace(
+        /\s+(?:дорама|аніме|міні-?серіал|телесеріал|мультсеріал|всі\s+серії|безкоштовно)(?=\s|$|[),.!?:;])/gi,
+        " ",
+      )
+      .replace(
+        /\s+(?:\d+(?:\s*[-–,]\s*\d+)*(?:-?[йя])?\s+(?:сезон|season)|(?:сезон|season)\s+\d+(?:\s*[-–,]\s*\d+)*)\s*$/i,
+        "",
+      )
       .replace(/\s+(?:19|20)\d{2}$/, "")
+      .replace(/\s+/g, " ")
       .trim();
     return cleaned || title;
   };
