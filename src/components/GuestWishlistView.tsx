@@ -320,12 +320,6 @@ export function GuestWishlistView({
           </div>
         )}
       </main>
-
-      <footer className="guest-wishlist-footer">
-        <p>
-          Створено з турботою у просторі для двох <strong>ours.</strong>
-        </p>
-      </footer>
     </div>
   );
 }
