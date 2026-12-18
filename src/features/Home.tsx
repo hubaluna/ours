@@ -8,6 +8,7 @@ import {
   Film,
   Gift,
   HelpCircle,
+  ListTodo,
   Repeat,
   ShoppingBag,
   Sprout,
@@ -74,9 +75,11 @@ const actions = {
 export default function Home({
   navigate,
   onEditBudgetTx,
+  onOpenTasks,
 }: {
   navigate: (tab: Tab) => void;
   onEditBudgetTx?: (txId: string) => void;
+  onOpenTasks?: () => void;
 }) {
   const {
     data,
@@ -218,9 +221,27 @@ export default function Home({
     timeZone: "UTC",
   }).format(new Date(`${today}T12:00:00Z`));
 
+  const activePersonalTasks = data.personalTasks
+    .filter((task) => (!userId || task.user_id === userId) && !task.completed)
+    .sort((a, b) => {
+      if (a.due_date && b.due_date) {
+        return (
+          a.due_date.localeCompare(b.due_date) ||
+          b.created_at.localeCompare(a.created_at)
+        );
+      }
+      if (a.due_date) return -1;
+      if (b.due_date) return 1;
+      return b.created_at.localeCompare(a.created_at);
+    });
+  const tasksDetail = activePersonalTasks
+    .slice(0, 2)
+    .map((task) => task.title)
+    .join(", ");
+
   const todayCards = [
     {
-      tab: "shopping" as Tab,
+      key: "shopping",
       title: "Покупки",
       metric: shoppingMetric,
       metricIsText: false,
@@ -228,9 +249,26 @@ export default function Home({
       icon: ShoppingBag,
       tone: "shopping",
       urgent: activeShopping.length > 0,
+      onClick: () => navigate("shopping"),
     },
+    ...(activePersonalTasks.length > 0
+      ? [
+          {
+            key: "tasks",
+            title: "Справи",
+            metric: String(activePersonalTasks.length),
+            metricIsText: false,
+            detail: tasksDetail,
+            icon: ListTodo,
+            tone: "tasks",
+            urgent: true,
+            onClick: () =>
+              onOpenTasks ? onOpenTasks() : navigate("shopping"),
+          },
+        ]
+      : []),
     {
-      tab: "plants" as Tab,
+      key: "plants",
       title: "Рослини",
       metric: plantsMetric,
       metricIsText: false,
@@ -238,9 +276,10 @@ export default function Home({
       icon: Sprout,
       tone: "plants",
       urgent: plantsCount > 0,
+      onClick: () => navigate("plants"),
     },
     {
-      tab: "plans" as Tab,
+      key: "plans",
       title: "Календар",
       metric: calendarMetric,
       metricIsText: todayEvents.length === 0 && upcomingEventDays !== null,
@@ -248,6 +287,7 @@ export default function Home({
       icon: CalendarDays,
       tone: "plans",
       urgent: todayEvents.length > 0,
+      onClick: () => navigate("plans"),
     },
   ];
 
@@ -267,10 +307,10 @@ export default function Home({
           const CardIcon = card.icon;
           return (
             <button
-              key={card.tab}
+              key={card.key}
               type="button"
               className={`today-card today-card-${card.tone}${card.urgent ? " is-active" : ""}`}
-              onClick={() => navigate(card.tab)}
+              onClick={card.onClick}
             >
               <div className="today-card-top">
                 <div className="today-card-lead">

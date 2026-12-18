@@ -6202,6 +6202,10 @@ select option {
   color: var(--accent);
   flex-shrink: 0;
 }
+.today-card-tasks.is-active .today-card-icon {
+  background: color-mix(in srgb, var(--accent-light) 80%, var(--glass-strong));
+  color: var(--accent-strong);
+}
 .today-card-plants.is-active .today-card-icon {
   background: color-mix(in srgb, var(--gradient-mint) 60%, var(--glass-strong));
   color: var(--accent-strong);

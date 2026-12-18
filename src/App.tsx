@@ -387,7 +387,10 @@ export default function App() {
   const mascot = useOccasionalCat();
   const [tab, setTab] = useState<Tab>("home"),
     [settings, setSettings] = useState(false),
-    [editBudgetTxId, setEditBudgetTxId] = useState<string | null>(null);
+    [editBudgetTxId, setEditBudgetTxId] = useState<string | null>(null),
+    [initialShoppingSection, setInitialShoppingSection] = useState<
+      "shopping" | "tasks" | null
+    >(null);
   const dueRecurringCount = getDueRecurringPayments(
     data.budgetRecurring || [],
     kyivDate(),
@@ -876,6 +879,10 @@ export default function App() {
                             setEditBudgetTxId(txId);
                             setTab("budget");
                           }}
+                          onOpenTasks={() => {
+                            setInitialShoppingSection("tasks");
+                            setTab("shopping");
+                          }}
                         />
                       ) : tab === "budget" ? (
                         <Budget
@@ -883,7 +890,12 @@ export default function App() {
                           onClearInitialEditTx={() => setEditBudgetTxId(null)}
                         />
                       ) : tab === "shopping" ? (
-                        <Shopping />
+                        <Shopping
+                          initialSection={initialShoppingSection}
+                          onClearInitialSection={() =>
+                            setInitialShoppingSection(null)
+                          }
+                        />
                       ) : tab === "menu" ? (
                         <Menu />
                       ) : tab === "movies" ? (

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import {
   Check,
@@ -30,7 +30,13 @@ import { LinkImport } from "../components/LinkImportLoader";
 import { kyivDate, longDate, money } from "../lib/utils";
 import { addDays } from "../lib/plant-care";
 import { groceryCatalogCategory } from "../lib/grocery-catalog";
-export default function Shopping() {
+export default function Shopping({
+  initialSection = null,
+  onClearInitialSection,
+}: {
+  initialSection?: "shopping" | "tasks" | null;
+  onClearInitialSection?: () => void;
+} = {}) {
   const {
     data,
     userId,
@@ -44,7 +50,9 @@ export default function Shopping() {
     removePersonalTask,
     clearCompletedPersonalTasks,
   } = useApp();
-  const [section, setSection] = useState<"shopping" | "tasks">("shopping"),
+  const [section, setSection] = useState<"shopping" | "tasks">(
+      initialSection ?? "shopping",
+    ),
     [form, setForm] = useState<ShoppingItem | "new" | null>(null),
     [taskForm, setTaskForm] = useState<PersonalTask | "new" | null>(null),
     [taskView, setTaskView] = useState("active"),
@@ -55,6 +63,11 @@ export default function Shopping() {
     [importing, setImporting] = useState(false),
     [view, setView] = useState("active"),
     [category, setCategory] = useState("all");
+  useEffect(() => {
+    if (!initialSection) return;
+    setSection(initialSection);
+    onClearInitialSection?.();
+  }, [initialSection, onClearInitialSection]);
   const current = data.shopping.filter((i) => !i.session_id),
     active = current.filter((i) => !i.purchased),
     done = current.filter((i) => i.purchased);
