@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-const tabs = ["Головна", "Покупки", "Меню", "Кіно", "Бажання", "Календар", "Рослини"];
+const tabs = ["Головна", "Справи", "Меню", "Кіно", "Бажання", "Календар", "Рослини"];
 const nav = (page: Page) =>
   page.getByRole("navigation", { name: "Основна навігація" });
 async function choose(page: Page, tab: string) {
@@ -157,7 +157,7 @@ test("seven tabs, unseen updates, shopping, movies, calendar and appearance", as
     page.getByRole("heading", { name: "Нове для вас" }),
   ).toBeVisible();
   await expect(page.getByText("Інтерстеллар", { exact: true })).toHaveCount(0);
-  await choose(page, "Покупки");
+  await choose(page, "Справи");
   await page.getByRole("button", { name: "Додати товар", exact: true }).click();
   dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -269,7 +269,7 @@ for (const viewport of [
     for (const tab of tabs) {
       await choose(page, tab);
       await fit(page);
-      if (tab === "Покупки")
+      if (tab === "Справи")
         await shot(page, `shopping-${viewport.width}x${viewport.height}`);
     }
     await shot(page, `viewport-${viewport.width}x${viewport.height}`);
@@ -278,7 +278,7 @@ test("recipe text imports selected ingredients with editable preview", async ({
   page,
 }) => {
   await page.goto("/");
-  await choose(page, "Покупки");
+  await choose(page, "Справи");
   await page.getByRole("button", { name: "Імпорт рецепта" }).click();
   await page
     .getByRole("button", { name: "Вставити текст зі сторінки" })
@@ -305,7 +305,7 @@ test("grocery categories are automatic and additional fields stay collapsed", as
   page,
 }) => {
   await page.goto("/");
-  await choose(page, "Покупки");
+  await choose(page, "Справи");
   await page.getByRole("button", { name: "Додати товар", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Назва товару").fill("Індиче філе");
@@ -332,7 +332,7 @@ test("the product catalog resolves aliases and suggests the right shopping unit"
   page,
 }) => {
   await page.goto("/");
-  await choose(page, "Покупки");
+  await choose(page, "Справи");
   await page.getByRole("button", { name: "Додати товар", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Назва товару").fill("бульба");
@@ -543,7 +543,7 @@ test("a private recipe joins the shared catalog and scales automatically into sh
   await expect(catalog).toBeVisible();
   await catalog.getByLabel("Пошук страви або продукту").fill("Наш рис");
   await expect(catalog.locator(".catalog-card")).toHaveCount(0);
-  await choose(page, "Покупки");
+  await choose(page, "Справи");
   await fit(page);
 });
 
@@ -924,7 +924,7 @@ test("save controls stay at the top before and after scrolling long forms", asyn
     ["Меню", "Додати рецепт", "Зберегти рецепт"],
     ["Бажання", "Додати бажання", "Зберегти бажання"],
     ["Календар", "Додати план", "Додати план"],
-    ["Покупки", "Додати товар", "Додати до списку"],
+    ["Справи", "Додати товар", "Додати до списку"],
   ]) {
     await choose(page, tab);
     await page.getByRole("button", { name: add, exact: true }).click();
@@ -957,7 +957,7 @@ test("dialogs keep all four edges visible on small screens and above the keyboar
   ]) {
     await page.setViewportSize(viewport);
     for (const [tab, add] of [
-      ["Покупки", "Додати товар"],
+      ["Справи", "Додати товар"],
       ["Кіно", "Додати фільм"],
       ["Меню", "Додати рецепт"],
       ["Бажання", "Додати бажання"],

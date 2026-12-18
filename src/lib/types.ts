@@ -357,6 +357,23 @@ export type NewBudgetRecurringPayment = {
   category_key: string;
   day_of_month: number;
 };
+export type PersonalTask = {
+  id: string;
+  couple_id: string;
+  user_id: string;
+  title: string;
+  note: string;
+  due_date: string | null;
+  completed: boolean;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+export type NewPersonalTask = {
+  title: string;
+  note: string;
+  due_date: string | null;
+};
 export type Data = {
   mealPlan: MealPlanItem[];
   menuExcludedKeys?: string[];
@@ -381,6 +398,7 @@ export type Data = {
   budgetMerchantRules: BudgetMerchantRule[];
   budgetSettings: BudgetSettings[];
   budgetRecurring: BudgetRecurringPayment[];
+  personalTasks: PersonalTask[];
 };
 export type Table =
   | "recipes"

@@ -70,6 +70,7 @@ beforeAll(async () => {
   );
   await db.exec(readFileSync("supabase/migrations/010_pantry_amount_prefix.sql", "utf8"));
   await db.exec(readFileSync("supabase/migrations/011_event_links.sql", "utf8"));
+  await db.exec(readFileSync("supabase/migrations/024_personal_tasks.sql", "utf8"));
   await asUser(a);
 }, 60000);
 afterAll(async () => {
@@ -909,5 +910,54 @@ describe("Shared recipe catalog, menu and atomic shopping", () => {
     await db.exec("reset role;delete from public.places where title='Guarded place'");
     await db.exec(dropPlaces);
     expect((await rows("select to_regclass('public.places') as table_name"))[0].table_name).toBeNull();
+  });
+
+  it("isolates personal_tasks strictly per user with zero partner, activity, or realtime exposure", async () => {
+    await asUser(a);
+    const activityBefore = await rows("select id from public.activity_events");
+    const inserted = await rows<{ id: string }>(
+      `insert into public.personal_tasks(couple_id,user_id,title,note,due_date) values('${couple}','${a}','Особиста справа А','Примітка','2026-12-20') returning id`,
+    );
+    const taskId = inserted[0].id;
+    expect(
+      (await rows("select id,title,completed from public.personal_tasks")).length,
+    ).toBe(1);
+    await rows(
+      `update public.personal_tasks set completed=true,completed_at=now() where id='${taskId}'`,
+    );
+    expect(
+      (await rows<{ completed: boolean }>(`select completed from public.personal_tasks where id='${taskId}'`))[0].completed,
+    ).toBe(true);
+
+    // Partner B has zero access: cannot see, update, delete, or forge rows for A
+    await asUser(b);
+    expect(await rows("select * from public.personal_tasks")).toHaveLength(0);
+    expect(
+      await rows(`update public.personal_tasks set title='Зламано' where id='${taskId}' returning id`),
+    ).toHaveLength(0);
+    expect(
+      await rows(`delete from public.personal_tasks where id='${taskId}' returning id`),
+    ).toHaveLength(0);
+    await expect(
+      rows(`insert into public.personal_tasks(couple_id,user_id,title) values('${couple}','${a}','Підміна')`),
+    ).rejects.toThrow();
+
+    // User A still sees intact row
+    await asUser(a);
+    const intact = await rows<{ title: string }>(
+      `select title from public.personal_tasks where id='${taskId}'`,
+    );
+    expect(intact).toHaveLength(1);
+    expect(intact[0].title).toBe("Особиста справа А");
+
+    // Zero shared activity events and zero Realtime publication exposure
+    const activityAfter = await rows("select id from public.activity_events");
+    expect(activityAfter).toHaveLength(activityBefore.length);
+    await db.exec("reset role");
+    expect(
+      await rows(
+        "select tablename from pg_publication_tables where pubname='supabase_realtime' and tablename='personal_tasks'",
+      ),
+    ).toHaveLength(0);
   });
 });

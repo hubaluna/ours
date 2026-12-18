@@ -12,8 +12,8 @@ import {
   Utensils,
   Film,
   Gift,
+  ListTodo,
   RefreshCw,
-  ShoppingBag,
   Sprout,
   Wallet,
   WifiOff,
@@ -87,7 +87,7 @@ const Home = lazy(screens.home),
   Budget = lazy(screens.budget),
   Settings = lazy(preloadSettings);
 const tabs = [
-  { id: "shopping", label: "Покупки", icon: ShoppingBag },
+  { id: "shopping", label: "Справи", icon: ListTodo },
   { id: "menu", label: "Меню", icon: Utensils },
   { id: "movies", label: "Кіно", icon: Film },
   { id: "wishes", label: "Бажання", icon: Gift },

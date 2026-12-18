@@ -31,6 +31,8 @@ import type {
   PantryItem,
   NewPantryItem,
   ShoppingItem,
+  PersonalTask,
+  NewPersonalTask,
   BudgetCategory,
   BudgetTransaction,
   BudgetMerchantRule,
@@ -213,6 +215,7 @@ const empty: Data = {
   budgetMerchantRules: [],
   budgetSettings: [],
   budgetRecurring: [],
+  personalTasks: [],
 };
 type Notice = {
   text: string;
@@ -837,6 +840,7 @@ function useStore() {
         budgetMerchantRules,
         budgetSettings,
         budgetRecurring,
+        personalTasks,
         coupleOwner,
       ] = await Promise.all([
         readAll<Profile>("profiles"),
@@ -963,6 +967,15 @@ function useStore() {
             budgetRecurringMissing = true;
             return [] as BudgetRecurringPayment[];
           }
+          throw err;
+        }),
+        readAll<PersonalTask>(
+          "personal_tasks",
+          { user_id: userId, couple_id: couple },
+          "created_at",
+          false,
+        ).catch((err) => {
+          if (isMissingTableError(err)) return [] as PersonalTask[];
           throw err;
         }),
         supabase
@@ -1155,6 +1168,7 @@ function useStore() {
         budgetMerchantRules: finalBudgetMerchantRules,
         budgetSettings: finalBudgetSettings,
         budgetRecurring: finalBudgetRecurring,
+        personalTasks,
       };
       setData(nextData);
       writeAppCache(trashScope, couple, nextData, coupleOwner);
@@ -2206,6 +2220,304 @@ function useStore() {
       "add-event",
       "План збережено",
     );
+  const addPersonalTask = (value: NewPersonalTask) => {
+    const title = value.title.trim().slice(0, 200);
+    const note = value.note.trim().slice(0, 1000);
+    const due_date = value.due_date?.trim() || null;
+    if (!title) return Promise.resolve(false);
+    const now = new Date().toISOString();
+    const row: PersonalTask = {
+      id: crypto.randomUUID(),
+      couple_id: coupleId ?? DEMO_COUPLE,
+      user_id: userId,
+      title,
+      note,
+      due_date,
+      completed: false,
+      completed_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+    const dbPayload = {
+      id: row.id,
+      couple_id: row.couple_id,
+      user_id: userId,
+      title,
+      note,
+      due_date,
+      completed: false,
+      completed_at: null,
+    };
+    if (!demo && (!online || !navigator.onLine)) {
+      setData((d) => ({ ...d, personalTasks: [row, ...d.personalTasks] }));
+      enqueueOfflineMutationOp({
+        id: crypto.randomUUID(),
+        table: "personal_tasks",
+        op: "insert",
+        entityId: row.id,
+        payload: dbPayload,
+        queuedAt: now,
+      });
+      notify("Справу додано (офлайн)");
+      return Promise.resolve(true);
+    }
+    return run(
+      "add-personal-task",
+      async () => {
+        if (supabase) {
+          try {
+            await checked(
+              supabase
+                .from("personal_tasks")
+                .insert(dbPayload)
+                .select("id")
+                .single(),
+            );
+          } catch (err) {
+            if (isOfflineNetworkError(err)) {
+              setData((d) => ({
+                ...d,
+                personalTasks: [row, ...d.personalTasks],
+              }));
+              enqueueOfflineMutationOp({
+                id: crypto.randomUUID(),
+                table: "personal_tasks",
+                op: "insert",
+                entityId: row.id,
+                payload: dbPayload,
+                queuedAt: now,
+              });
+              notify("Справу додано (офлайн)");
+              return { skipRefresh: true };
+            }
+            throw err;
+          }
+        }
+        setData((d) => ({
+          ...d,
+          personalTasks: [
+            row,
+            ...d.personalTasks.filter((t) => t.id !== row.id),
+          ],
+        }));
+      },
+      "Справу додано",
+    );
+  };
+  const updatePersonalTask = (
+    id: string,
+    patch: Partial<
+      Pick<
+        PersonalTask,
+        "title" | "note" | "due_date" | "completed" | "completed_at"
+      >
+    >,
+    message?: string,
+  ) => {
+    const nextPatch: Partial<PersonalTask> = { ...patch };
+    if (
+      "completed" in patch &&
+      patch.completed !== undefined &&
+      !("completed_at" in patch)
+    ) {
+      nextPatch.completed_at = patch.completed
+        ? new Date().toISOString()
+        : null;
+    }
+    const now = new Date().toISOString();
+    const hasQueued = mutationQueueRef.current.some(
+      (m) => m.table === "personal_tasks" && m.entityId === id,
+    );
+    if (!demo && (!online || !navigator.onLine || hasQueued)) {
+      setData((d) => ({
+        ...d,
+        personalTasks: d.personalTasks.map((task) =>
+          task.id === id ? { ...task, ...nextPatch, updated_at: now } : task,
+        ),
+      }));
+      enqueueOfflineMutationOp({
+        id: crypto.randomUUID(),
+        table: "personal_tasks",
+        op: "update",
+        entityId: id,
+        payload: nextPatch,
+        queuedAt: now,
+      });
+      if (online && navigator.onLine && supabase) {
+        void refresh();
+      }
+      if (message) notify(message);
+      return Promise.resolve(true);
+    }
+    return run(
+      `personal-task-${id}`,
+      async () => {
+        if (supabase) {
+          try {
+            await checked(
+              supabase
+                .from("personal_tasks")
+                .update(nextPatch)
+                .eq("id", id)
+                .select("id")
+                .single(),
+            );
+          } catch (err) {
+            if (isOfflineNetworkError(err)) {
+              setData((d) => ({
+                ...d,
+                personalTasks: d.personalTasks.map((task) =>
+                  task.id === id
+                    ? { ...task, ...nextPatch, updated_at: now }
+                    : task,
+                ),
+              }));
+              enqueueOfflineMutationOp({
+                id: crypto.randomUUID(),
+                table: "personal_tasks",
+                op: "update",
+                entityId: id,
+                payload: nextPatch,
+                queuedAt: now,
+              });
+              notify(message || "Справу оновлено (офлайн)");
+              return { skipRefresh: true };
+            }
+            throw err;
+          }
+        }
+        setData((d) => ({
+          ...d,
+          personalTasks: d.personalTasks.map((task) =>
+            task.id === id ? { ...task, ...nextPatch, updated_at: now } : task,
+          ),
+        }));
+      },
+      message,
+    );
+  };
+  const removePersonalTask = (id: string) => {
+    const now = new Date().toISOString();
+    const hasQueued = mutationQueueRef.current.some(
+      (m) => m.table === "personal_tasks" && m.entityId === id,
+    );
+    if (!demo && (!online || !navigator.onLine || hasQueued)) {
+      setData((d) => ({
+        ...d,
+        personalTasks: d.personalTasks.filter((task) => task.id !== id),
+      }));
+      enqueueOfflineMutationOp({
+        id: crypto.randomUUID(),
+        table: "personal_tasks",
+        op: "delete",
+        entityId: id,
+        queuedAt: now,
+      });
+      notify("Справу видалено (офлайн)");
+      return Promise.resolve(true);
+    }
+    return run(
+      `personal-task-${id}`,
+      async () => {
+        if (supabase) {
+          try {
+            await checked(
+              supabase
+                .from("personal_tasks")
+                .delete()
+                .eq("id", id)
+                .select("id")
+                .single(),
+            );
+          } catch (err) {
+            if (isOfflineNetworkError(err)) {
+              setData((d) => ({
+                ...d,
+                personalTasks: d.personalTasks.filter((task) => task.id !== id),
+              }));
+              enqueueOfflineMutationOp({
+                id: crypto.randomUUID(),
+                table: "personal_tasks",
+                op: "delete",
+                entityId: id,
+                queuedAt: now,
+              });
+              notify("Справу видалено (офлайн)");
+              return { skipRefresh: true };
+            }
+            throw err;
+          }
+        }
+        setData((d) => ({
+          ...d,
+          personalTasks: d.personalTasks.filter((task) => task.id !== id),
+        }));
+      },
+      "Справу видалено",
+    );
+  };
+  const clearCompletedPersonalTasks = () => {
+    const completed = data.personalTasks.filter((t) => t.completed);
+    if (!completed.length) return Promise.resolve(true);
+    const now = new Date().toISOString();
+    if (!demo && (!online || !navigator.onLine)) {
+      setData((d) => ({
+        ...d,
+        personalTasks: d.personalTasks.filter((t) => !t.completed),
+      }));
+      for (const t of completed) {
+        enqueueOfflineMutationOp({
+          id: crypto.randomUUID(),
+          table: "personal_tasks",
+          op: "delete",
+          entityId: t.id,
+          queuedAt: now,
+        });
+      }
+      notify("Виконані справи очищено (офлайн)");
+      return Promise.resolve(true);
+    }
+    return run(
+      "clear-completed-tasks",
+      async () => {
+        if (supabase) {
+          try {
+            await checked(
+              supabase
+                .from("personal_tasks")
+                .delete()
+                .eq("user_id", userId)
+                .eq("completed", true),
+            );
+          } catch (err) {
+            if (isOfflineNetworkError(err)) {
+              setData((d) => ({
+                ...d,
+                personalTasks: d.personalTasks.filter((t) => !t.completed),
+              }));
+              for (const t of completed) {
+                enqueueOfflineMutationOp({
+                  id: crypto.randomUUID(),
+                  table: "personal_tasks",
+                  op: "delete",
+                  entityId: t.id,
+                  queuedAt: now,
+                });
+              }
+              notify("Виконані справи очищено (офлайн)");
+              return { skipRefresh: true };
+            }
+            throw err;
+          }
+        }
+        setData((d) => ({
+          ...d,
+          personalTasks: d.personalTasks.filter((t) => !t.completed),
+        }));
+      },
+      "Виконані справи очищено",
+    );
+  };
   const addPlant = (value: NewPlant) => {
     const now = new Date().toISOString();
     const row: Plant = {
@@ -5311,6 +5623,10 @@ function useStore() {
     deleteTrashEntry,
     emptyTrash,
     addShopping,
+    addPersonalTask,
+    updatePersonalTask,
+    removePersonalTask,
+    clearCompletedPersonalTasks,
     addWish,
     toggleWishFulfilled,
     addEvent,

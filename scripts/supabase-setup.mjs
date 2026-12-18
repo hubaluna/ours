@@ -41,6 +41,7 @@ export const expectedTables = [
   "private_wish_images",
   "guest_wish_reservations",
   "guest_shared_wishlists",
+  "personal_tasks",
 ];
 const schemaQuery = `select c.relname as name, c.relrowsecurity as rls
  from pg_class c join pg_namespace n on n.oid=c.relnamespace

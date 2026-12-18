@@ -56,7 +56,7 @@ const closed = () =>
 describe("Compact seven-tab app", () => {
   it("groups shopping items by supermarket category and auto-files legacy items", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await waitFor(() =>
       expect(document.querySelectorAll(".shopping-category-group")).toHaveLength(3),
     );
@@ -96,7 +96,7 @@ describe("Compact seven-tab app", () => {
     localStorage.setItem("ours-demo-v1", JSON.stringify(data));
     mount();
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(
       await screen.findByRole("button", { name: "Історія покупок" }),
     );
@@ -115,7 +115,7 @@ describe("Compact seven-tab app", () => {
 
   it("adds shopping, purchases and restores with separate compact filters", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(
       await screen.findByRole("button", { name: "Додати товар" }),
     );
@@ -153,7 +153,7 @@ describe("Compact seven-tab app", () => {
   });
   it("searches completed shopping sessions by product and purchase date", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     while (
       (saved().shopping as { purchased: boolean; session_id: string | null }[])
         .filter((item) => !item.purchased && !item.session_id).length
@@ -347,7 +347,7 @@ describe("Compact seven-tab app", () => {
   });
   it("imports selected recipe ingredients from pasted text without fake network data", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(
       await screen.findByRole("button", { name: "Імпорт рецепта" }),
     );
@@ -406,7 +406,7 @@ describe("Compact seven-tab app", () => {
   });
   it("preserves an unsaved form when continuing after close", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(
       await screen.findByRole("button", { name: "Додати товар" }),
     );
@@ -481,7 +481,7 @@ describe("Compact seven-tab app", () => {
     localStorage.setItem("ours-demo-v1", JSON.stringify(data));
     mount();
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(await screen.findByRole("button", { name: "Куплено · 3" }));
     const dateGroups = [...document.querySelectorAll(".shopping-date-group")];
     expect(dateGroups).toHaveLength(2);
@@ -517,7 +517,7 @@ describe("Compact seven-tab app", () => {
 
   it("moves deleted items to Кошик and restores them", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(
       await screen.findByRole("button", { name: "Редагувати Молоко" }),
     );
@@ -588,7 +588,7 @@ describe("Compact seven-tab app", () => {
     expect(within(emptyToday).queryByText("Меню")).not.toBeInTheDocument();
     await user.click(within(emptyToday).getByRole("button", { name: /Покупки/ }));
     expect(
-      await screen.findByRole("heading", { name: "Покупки" }),
+      await screen.findByRole("heading", { name: "Справи" }),
     ).toBeInTheDocument();
   });
 
@@ -740,7 +740,7 @@ describe("Compact seven-tab app", () => {
 
   it("supports quick comma batch input with live removable preview chips", async () => {
     const user = userEvent.setup();
-    await user.click(nav().getByText("Покупки"));
+    await user.click(nav().getByText("Справи"));
     await user.click(
       await screen.findByRole("button", { name: "Додати товар" }),
     );
@@ -892,6 +892,90 @@ describe("Compact seven-tab app", () => {
       kind: "expense",
       is_private: true,
     });
+  });
+
+  it("opens Покупки by default inside Справи and manages private personal tasks with auto-archive to Виконані", async () => {
+    const user = userEvent.setup();
+    await user.click(nav().getByText("Справи"));
+
+    const switcher = await screen.findByRole("group", { name: "Розділ справ" });
+    const shoppingTab = within(switcher).getByRole("button", { name: /Покупки/ });
+    const tasksTab = within(switcher).getByRole("button", { name: /Справи/ });
+    expect(shoppingTab).toHaveAttribute("aria-pressed", "true");
+    expect(tasksTab).toHaveAttribute("aria-pressed", "false");
+    expect(
+      await screen.findByRole("button", { name: "Редагувати Молоко" }),
+    ).toBeInTheDocument();
+
+    await user.click(tasksTab);
+    expect(tasksTab).toHaveAttribute("aria-pressed", "true");
+    expect(
+      await screen.findByText("Особистих справ ще немає"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getAllByRole("button", { name: "Додати справу" })[0],
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Нова справа" });
+    await user.type(
+      within(dialog).getByLabelText("Що потрібно зробити"),
+      "Зателефонувати мамі",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Додати справу" }),
+    );
+    await closed();
+
+    expect(
+      await screen.findByRole("button", { name: "Редагувати Зателефонувати мамі" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Активні · 1" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Виконано: Зателефонувати мамі" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Виконані · 1" }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Редагувати Зателефонувати мамі" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Виконані · 1" }));
+    expect(
+      await screen.findByRole("checkbox", {
+        name: "Повернути: Зателефонувати мамі",
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Повернути: Зателефонувати мамі" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Активні · 1" }),
+      ).toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Активні · 1" }));
+    await user.click(
+      await screen.findByRole("checkbox", {
+        name: "Виконано: Зателефонувати мамі",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Виконані · 1" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Очистити виконані" }),
+    );
+    await waitFor(() =>
+      expect(saved().personalTasks).toHaveLength(0),
+    );
   });
 });
 

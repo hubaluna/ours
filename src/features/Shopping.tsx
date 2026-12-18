@@ -5,13 +5,15 @@ import {
   CheckCheck,
   History,
   Link2,
+  Lock,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { useApp } from "../hooks/AppContext";
-import { categories, type ShoppingItem } from "../lib/types";
+import { categories, type PersonalTask, type ShoppingItem } from "../lib/types";
 import { ShoppingRow } from "../components/ShoppingRow";
+import { PersonalTaskRow } from "../components/PersonalTaskRow";
 import { SwipeRow } from "../components/SwipeRow";
 import {
   BottomSheet,
@@ -22,15 +24,30 @@ import {
   Segmented,
 } from "../components/ui";
 import { ShoppingForm } from "../components/Forms";
+import { PersonalTaskForm } from "../components/PersonalTaskForm";
 import { AddButton, PagedList, ScreenHeader } from "../components/Compact";
 import { LinkImport } from "../components/LinkImportLoader";
 import { kyivDate, longDate, money } from "../lib/utils";
 import { addDays } from "../lib/plant-care";
 import { groceryCatalogCategory } from "../lib/grocery-catalog";
 export default function Shopping() {
-  const { data, archive, repeat, pending, addShoppingBatch, update, remove } =
-    useApp();
-  const [form, setForm] = useState<ShoppingItem | "new" | null>(null),
+  const {
+    data,
+    userId,
+    archive,
+    repeat,
+    pending,
+    addShoppingBatch,
+    update,
+    remove,
+    updatePersonalTask,
+    removePersonalTask,
+    clearCompletedPersonalTasks,
+  } = useApp();
+  const [section, setSection] = useState<"shopping" | "tasks">("shopping"),
+    [form, setForm] = useState<ShoppingItem | "new" | null>(null),
+    [taskForm, setTaskForm] = useState<PersonalTask | "new" | null>(null),
+    [taskView, setTaskView] = useState("active"),
     [history, setHistory] = useState(false),
     [historySearch, setHistorySearch] = useState(""),
     [historyFrom, setHistoryFrom] = useState(""),
@@ -124,6 +141,46 @@ export default function Shopping() {
     };
   });
   const total = current.reduce((n, i) => n + (i.price ?? 0), 0);
+  const myTasks = data.personalTasks.filter(
+    (task) => !userId || task.user_id === userId,
+  );
+  const activeTasks = myTasks
+    .filter((task) => !task.completed)
+    .sort((a, b) => {
+      if (a.due_date && b.due_date) {
+        return (
+          a.due_date.localeCompare(b.due_date) ||
+          b.created_at.localeCompare(a.created_at)
+        );
+      }
+      if (a.due_date) return -1;
+      if (b.due_date) return 1;
+      return b.created_at.localeCompare(a.created_at);
+    });
+  const doneTasks = myTasks.filter((task) => task.completed);
+  const doneTaskEntries = doneTasks.map((task) => ({
+    task,
+    date: safeKyivDate(task.completed_at || task.updated_at || task.created_at),
+  }));
+  const doneTaskDates = [...new Set(doneTaskEntries.map((e) => e.date))].sort(
+    (a, b) => b.localeCompare(a),
+  );
+  const groupedDoneTasks = doneTaskDates.map((date) => ({
+    date,
+    label: formatDateHeading(date),
+    items: doneTaskEntries
+      .filter((entry) => entry.date === date)
+      .sort((a, b) =>
+        (
+          b.task.completed_at ||
+          b.task.updated_at ||
+          b.task.created_at
+        ).localeCompare(
+          a.task.completed_at || a.task.updated_at || a.task.created_at,
+        ),
+      )
+      .map((entry) => entry.task),
+  }));
   const historySessions = [...data.sessions]
     .sort((a, b) => b.created_at.localeCompare(a.created_at))
     .filter((session) => {
@@ -143,116 +200,102 @@ export default function Shopping() {
   return (
     <section className="screen shopping-screen">
       <ScreenHeader
-        title="Покупки"
-        subtitle={`${active.length} потрібно купити${total ? ` · ≈ ${money(total)}` : ""}`}
+        title="Справи"
+        subtitle={
+          section === "shopping"
+            ? `${active.length} потрібно купити${total ? ` · ≈ ${money(total)}` : ""}`
+            : `${activeTasks.length} активних · тільки ваші`
+        }
       >
-        <IconButton label="Імпорт рецепта" onClick={() => setImporting(true)}>
-          <Link2 size={19} />
-        </IconButton>
-        <AddButton label="Додати товар" onClick={() => setForm("new")} />
-      </ScreenHeader>
-      <div className="compact-toolbar">
-        <Segmented
-          id="shopping-view"
-          value={view}
-          onChange={setView}
-          options={[
-            { id: "active", label: `Потрібно · ${active.length}` },
-            { id: "done", label: `Куплено · ${done.length}` },
-          ]}
-        />
-        <IconButton label="Історія покупок" onClick={() => setHistory(true)}>
-          <History size={18} />
-        </IconButton>
-      </div>
-      <div className="filter-line shopping-filter-line">
-        <FilterSelect
-          label="Категорія покупок"
-          value={category}
-          onChange={setCategory}
-          active={category !== "all"}
-          icon={<SlidersHorizontal size={13} />}
-        >
-          <option value="all">Усі категорії</option>
-          {categories.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </FilterSelect>
-        {view === "done" && done.length > 0 && active.length === 0 && (
-          <Button
-            className="ghost finish-shopping"
-            busy={pending.includes("archive")}
-            onClick={() => void archive()}
-          >
-            <CheckCheck size={15} />
-            Завершити
-          </Button>
-        )}
-      </div>
-      <div className="screen-panel">
-        {view === "active" ? (
-          <PagedList
-            key={`active-${category}`}
-            items={groupedActive}
-            render={(group) => (
-              <section className="shopping-category-group" key={group.name}>
-                <h2 className="shopping-category-heading">{group.name}</h2>
-                {group.items.map(({ item }) => (
-                  <SwipeRow
-                    key={item.id}
-                    onSwipeRight={() =>
-                      void update(
-                        "shopping_items",
-                        item.id,
-                        { purchased: true },
-                        "Куплено",
-                      )
-                    }
-                    onSwipeLeft={() => void remove("shopping_items", item.id)}
-                    rightLabel="Куплено"
-                    leftLabel="Видалити"
-                    rightIcon={<Check size={15} />}
-                    leftIcon={<Trash2 size={15} />}
-                  >
-                    <ShoppingRow item={item} onEdit={() => setForm(item)} />
-                  </SwipeRow>
-                ))}
-              </section>
-            )}
-            empty={
-              <EmptyState
-                title={done.length ? "Усе куплено ✨" : "Список порожній"}
-                description={
-                  done.length
-                    ? "Можна завершити похід і перенести покупки в історію."
-                    : "Додайте товар або інгредієнти з рецепта."
-                }
-              >
-                {done.length > 0 && active.length === 0 && (
-                  <Button
-                    className="finish-shopping"
-                    busy={pending.includes("archive")}
-                    onClick={() => void archive()}
-                  >
-                    <CheckCheck size={15} />
-                    Завершити
-                  </Button>
-                )}
-              </EmptyState>
-            }
-          />
+        {section === "shopping" ? (
+          <>
+            <IconButton label="Імпорт рецепта" onClick={() => setImporting(true)}>
+              <Link2 size={19} />
+            </IconButton>
+            <AddButton label="Додати товар" onClick={() => setForm("new")} />
+          </>
         ) : (
-          <PagedList
-            key={`done-${category}`}
-            items={groupedDone}
-            render={(dateGroup) => (
-              <section className="shopping-date-group" key={dateGroup.date}>
-                <h2 className="shopping-date-heading">{dateGroup.label}</h2>
-                {dateGroup.categories.map((group) => (
-                  <div className="shopping-category-group" key={group.name}>
-                    <h3 className="shopping-category-heading">{group.name}</h3>
+          <AddButton
+            label="Додати справу"
+            onClick={() => setTaskForm("new")}
+          />
+        )}
+      </ScreenHeader>
+      <div
+        className="tasks-section-switch"
+        role="group"
+        aria-label="Розділ справ"
+      >
+        <button
+          type="button"
+          aria-pressed={section === "shopping"}
+          onClick={() => setSection("shopping")}
+        >
+          <span className="tasks-section-label">Покупки</span>
+          <span className="tasks-section-count">{active.length}</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={section === "tasks"}
+          onClick={() => setSection("tasks")}
+        >
+          <span className="tasks-section-label">
+            <Lock size={13} aria-hidden="true" />
+            Справи
+          </span>
+          <span className="tasks-section-count">{activeTasks.length}</span>
+        </button>
+      </div>
+      {section === "shopping" ? (
+        <>
+          <div className="compact-toolbar">
+            <Segmented
+              id="shopping-view"
+              value={view}
+              onChange={setView}
+              options={[
+                { id: "active", label: `Потрібно · ${active.length}` },
+                { id: "done", label: `Куплено · ${done.length}` },
+              ]}
+            />
+            <IconButton label="Історія покупок" onClick={() => setHistory(true)}>
+              <History size={18} />
+            </IconButton>
+          </div>
+          <div className="filter-line shopping-filter-line">
+            <FilterSelect
+              label="Категорія покупок"
+              value={category}
+              onChange={setCategory}
+              active={category !== "all"}
+              icon={<SlidersHorizontal size={13} />}
+            >
+              <option value="all">Усі категорії</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </FilterSelect>
+            {view === "done" && done.length > 0 && active.length === 0 && (
+              <Button
+                className="ghost finish-shopping"
+                busy={pending.includes("archive")}
+                onClick={() => void archive()}
+              >
+                <CheckCheck size={15} />
+                Завершити
+              </Button>
+            )}
+          </div>
+          <div className="screen-panel">
+            {view === "active" ? (
+              <PagedList
+                key={`active-${category}`}
+                items={groupedActive}
+                render={(group) => (
+                  <section className="shopping-category-group" key={group.name}>
+                    <h2 className="shopping-category-heading">{group.name}</h2>
                     {group.items.map(({ item }) => (
                       <SwipeRow
                         key={item.id}
@@ -260,41 +303,214 @@ export default function Shopping() {
                           void update(
                             "shopping_items",
                             item.id,
-                            { purchased: false },
-                            "Повернуто до списку",
+                            { purchased: true },
+                            "Куплено",
                           )
                         }
-                        onSwipeLeft={() =>
-                          void remove("shopping_items", item.id)
+                        onSwipeLeft={() => void remove("shopping_items", item.id)}
+                        rightLabel="Куплено"
+                        leftLabel="Видалити"
+                        rightIcon={<Check size={15} />}
+                        leftIcon={<Trash2 size={15} />}
+                      >
+                        <ShoppingRow item={item} onEdit={() => setForm(item)} />
+                      </SwipeRow>
+                    ))}
+                  </section>
+                )}
+                empty={
+                  <EmptyState
+                    title={done.length ? "Усе куплено ✨" : "Список порожній"}
+                    description={
+                      done.length
+                        ? "Можна завершити похід і перенести покупки в історію."
+                        : "Додайте товар або інгредієнти з рецепта."
+                    }
+                  >
+                    {done.length > 0 && active.length === 0 && (
+                      <Button
+                        className="finish-shopping"
+                        busy={pending.includes("archive")}
+                        onClick={() => void archive()}
+                      >
+                        <CheckCheck size={15} />
+                        Завершити
+                      </Button>
+                    )}
+                  </EmptyState>
+                }
+              />
+            ) : (
+              <PagedList
+                key={`done-${category}`}
+                items={groupedDone}
+                render={(dateGroup) => (
+                  <section className="shopping-date-group" key={dateGroup.date}>
+                    <h2 className="shopping-date-heading">{dateGroup.label}</h2>
+                    {dateGroup.categories.map((group) => (
+                      <div className="shopping-category-group" key={group.name}>
+                        <h3 className="shopping-category-heading">{group.name}</h3>
+                        {group.items.map(({ item }) => (
+                          <SwipeRow
+                            key={item.id}
+                            onSwipeRight={() =>
+                              void update(
+                                "shopping_items",
+                                item.id,
+                                { purchased: false },
+                                "Повернуто до списку",
+                              )
+                            }
+                            onSwipeLeft={() =>
+                              void remove("shopping_items", item.id)
+                            }
+                            rightLabel="Повернути"
+                            leftLabel="Видалити"
+                            rightIcon={<RotateCcw size={14} />}
+                            leftIcon={<Trash2 size={15} />}
+                            rightTone="accent"
+                          >
+                            <ShoppingRow item={item} onEdit={() => setForm(item)} />
+                          </SwipeRow>
+                        ))}
+                      </div>
+                    ))}
+                  </section>
+                )}
+                empty={
+                  <EmptyState
+                    title="Тут будуть куплені товари"
+                    description="Відмітьте покупку — вона з’явиться тут."
+                  />
+                }
+              />
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="compact-toolbar">
+            <Segmented
+              id="tasks-view"
+              value={taskView}
+              onChange={setTaskView}
+              options={[
+                { id: "active", label: `Активні · ${activeTasks.length}` },
+                { id: "done", label: `Виконані · ${doneTasks.length}` },
+              ]}
+            />
+            {taskView === "done" && doneTasks.length > 0 && (
+              <Button
+                className="ghost clear-done-tasks"
+                busy={pending.includes("clear-completed-tasks")}
+                onClick={() => void clearCompletedPersonalTasks()}
+              >
+                <Trash2 size={15} />
+                Очистити виконані
+              </Button>
+            )}
+          </div>
+          <div className="screen-panel">
+            {taskView === "active" ? (
+              <PagedList
+                key="tasks-active"
+                items={activeTasks}
+                render={(task) => (
+                  <SwipeRow
+                    key={task.id}
+                    onSwipeRight={() =>
+                      void updatePersonalTask(
+                        task.id,
+                        { completed: true },
+                        "Виконано",
+                      )
+                    }
+                    onSwipeLeft={() => void removePersonalTask(task.id)}
+                    rightLabel="Виконано"
+                    leftLabel="Видалити"
+                    rightIcon={<Check size={15} />}
+                    leftIcon={<Trash2 size={15} />}
+                  >
+                    <PersonalTaskRow
+                      task={task}
+                      today={today}
+                      onEdit={() => setTaskForm(task)}
+                    />
+                  </SwipeRow>
+                )}
+                empty={
+                  <EmptyState
+                    title={
+                      doneTasks.length
+                        ? "Усі справи виконано ✨"
+                        : "Особистих справ ще немає"
+                    }
+                    description="Цей список бачите тільки ви — партнер не має до нього доступу."
+                  >
+                    {!doneTasks.length && (
+                      <Button onClick={() => setTaskForm("new")}>
+                        Додати справу
+                      </Button>
+                    )}
+                  </EmptyState>
+                }
+              />
+            ) : (
+              <PagedList
+                key="tasks-done"
+                items={groupedDoneTasks}
+                render={(dateGroup) => (
+                  <section className="shopping-date-group" key={dateGroup.date}>
+                    <h2 className="shopping-date-heading">{dateGroup.label}</h2>
+                    {dateGroup.items.map((task) => (
+                      <SwipeRow
+                        key={task.id}
+                        onSwipeRight={() =>
+                          void updatePersonalTask(
+                            task.id,
+                            { completed: false },
+                            "Повернуто до справ",
+                          )
                         }
+                        onSwipeLeft={() => void removePersonalTask(task.id)}
                         rightLabel="Повернути"
                         leftLabel="Видалити"
                         rightIcon={<RotateCcw size={14} />}
                         leftIcon={<Trash2 size={15} />}
                         rightTone="accent"
                       >
-                        <ShoppingRow item={item} onEdit={() => setForm(item)} />
+                        <PersonalTaskRow
+                          task={task}
+                          today={today}
+                          onEdit={() => setTaskForm(task)}
+                        />
                       </SwipeRow>
                     ))}
-                  </div>
-                ))}
-              </section>
-            )}
-            empty={
-              <EmptyState
-                title="Тут будуть куплені товари"
-                description="Відмітьте покупку — вона з’явиться тут."
+                  </section>
+                )}
+                empty={
+                  <EmptyState
+                    title="Виконаних справ ще немає"
+                    description="Відмітьте справу — вона автоматично перенесеться сюди."
+                  />
+                }
               />
-            }
-          />
-        )}
-      </div>
+            )}
+          </div>
+        </>
+      )}
       <AnimatePresence mode="wait">
         {form ? (
           <ShoppingForm
             key="shopping-form"
             item={form === "new" ? undefined : form}
             onClose={() => setForm(null)}
+          />
+        ) : taskForm ? (
+          <PersonalTaskForm
+            key="task-form"
+            task={taskForm === "new" ? undefined : taskForm}
+            onClose={() => setTaskForm(null)}
           />
         ) : importing ? (
           <LinkImport

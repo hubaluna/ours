@@ -4,7 +4,8 @@ export type OfflineMutationTable =
   | "movies"
   | "plants"
   | "pantry"
-  | "recipes";
+  | "recipes"
+  | "personal_tasks";
 
 export type OfflineMutationOp = "insert" | "update" | "delete";
 

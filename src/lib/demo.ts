@@ -298,6 +298,7 @@ export function createDemo(): Data {
       },
     ],
     budgetRecurring: [],
+    personalTasks: [],
   };
 }
 export function readDemo(): Data {
@@ -353,6 +354,9 @@ export function readDemo(): Data {
             : createDemo().budgetSettings,
           budgetRecurring: Array.isArray(data.budgetRecurring)
             ? data.budgetRecurring
+            : [],
+          personalTasks: Array.isArray(data.personalTasks)
+            ? data.personalTasks
             : [],
           wishes: data.wishes.map((w) => ({
             ...w,
