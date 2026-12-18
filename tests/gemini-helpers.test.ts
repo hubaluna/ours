@@ -159,15 +159,19 @@ describe("Gemini helpers", () => {
   });
 
   it("falls back across Gemini models on transient errors and unwraps array payloads", async () => {
-    const calls: string[] = [];
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
     vi.stubGlobal("Deno", {
       env: { get: (k: string) => (k === "GEMINI_API_KEY" ? "test-key" : "") },
     });
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const u = String(input);
-        calls.push(u);
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        calls.push({ url: u, body });
         if (calls.length === 1) {
           throw new Error("network timeout");
         }
@@ -178,7 +182,10 @@ describe("Gemini helpers", () => {
           candidates: [
             {
               content: {
-                parts: [{ text: JSON.stringify([{ title: "Світлотінь", year: 2026 }]) }],
+                parts: [
+                  { thought: true, text: "thinking..." },
+                  { text: JSON.stringify([{ title: "Світлотінь", year: 2026 }]) },
+                ],
               },
             },
           ],
@@ -192,9 +199,21 @@ describe("Gemini helpers", () => {
       });
       expect(result).toEqual({ title: "Світлотінь", year: 2026 });
       expect(calls).toHaveLength(3);
-      expect(calls[0]).toContain("gemini-3.5-flash-lite");
-      expect(calls[1]).toContain("gemini-flash-lite-latest");
-      expect(calls[2]).toContain("gemini-3-flash-preview");
+      expect(calls[0].url).toContain("gemini-helium");
+      expect(
+        (calls[0].body.generationConfig as Record<string, unknown>)
+          .thinkingConfig,
+      ).toEqual({ thinkingLevel: "MINIMAL" });
+      expect(calls[1].url).toContain("gemini-3.5-flash-lite");
+      expect(
+        (calls[1].body.generationConfig as Record<string, unknown>)
+          .thinkingConfig,
+      ).toBeUndefined();
+      expect(calls[2].url).toContain("gemini-flash-lite-latest");
+      expect(
+        (calls[2].body.generationConfig as Record<string, unknown>)
+          .thinkingConfig,
+      ).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
     }

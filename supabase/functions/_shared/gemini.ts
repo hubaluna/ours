@@ -2,9 +2,13 @@ export const MIN_AI_CATEGORY_CONFIDENCE = 0.85;
 
 const GEMINI_API_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
-const DEFAULT_VISION_MODEL = "gemini-3.5-flash-lite";
-const FALLBACK_MODELS = ["gemini-flash-lite-latest", "gemini-3-flash-preview"];
+const DEFAULT_TEXT_MODEL = "gemini-helium";
+const DEFAULT_VISION_MODEL = "gemini-helium";
+const FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"];
+
+function supportsMinimalThinking(modelName: string): boolean {
+  return modelName === "gemini-helium" || modelName === "gemini-4-helium";
+}
 
 export type GeminiCategoryOption = {
   id: string;
@@ -68,6 +72,7 @@ export async function callGeminiJson<T>({
   imageBase64,
   imageMimeType,
   model,
+  thinkingLevel = "MINIMAL",
   timeoutMs = 12_000,
   signal,
 }: {
@@ -75,6 +80,7 @@ export async function callGeminiJson<T>({
   imageBase64?: string;
   imageMimeType?: string;
   model?: string;
+  thinkingLevel?: "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<T | null> {
@@ -101,14 +107,6 @@ export async function callGeminiJson<T>({
 
   const modelsToTry = Array.from(new Set([chosenModel, ...FALLBACK_MODELS]));
 
-  const bodyJson = JSON.stringify({
-    contents: [{ role: "user", parts }],
-    generationConfig: {
-      responseMimeType: "application/json",
-      temperature: 0.1,
-    },
-  });
-
   for (const activeModel of modelsToTry) {
     if (signal?.aborted) return null;
     const perAttemptTimeout = AbortSignal.timeout(timeoutMs);
@@ -116,6 +114,17 @@ export async function callGeminiJson<T>({
       signal && "any" in AbortSignal
         ? AbortSignal.any([signal, perAttemptTimeout])
         : signal || perAttemptTimeout;
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: "application/json",
+      temperature: 0.1,
+    };
+    if (supportsMinimalThinking(activeModel)) {
+      generationConfig.thinkingConfig = { thinkingLevel };
+    }
+    const bodyJson = JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig,
+    });
     try {
       const response = await fetch(
         `${GEMINI_API_BASE}/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -144,13 +153,14 @@ export async function callGeminiJson<T>({
       }
       const payload = (await response.json()) as {
         candidates?: Array<{
-          content?: { parts?: Array<{ text?: string }> };
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
         }>;
       };
-      const text =
-        payload.candidates?.[0]?.content?.parts
-          ?.map((p) => p.text ?? "")
-          .join("") ?? "";
+      const responseParts = payload.candidates?.[0]?.content?.parts ?? [];
+      const nonThoughtParts = responseParts.filter((p) => !p.thought);
+      const text = (nonThoughtParts.length ? nonThoughtParts : responseParts)
+        .map((p) => p.text ?? "")
+        .join("");
       const parsed = extractJsonFromGeminiText(text);
       const unwrapped =
         Array.isArray(parsed) && parsed[0] && typeof parsed[0] === "object"
