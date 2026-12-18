@@ -82,6 +82,7 @@ export default function Shopping() {
       item.updated_at || purchasedAtById.get(item.id) || item.created_at,
     );
   const today = kyivDate();
+  const tomorrow = addDays(today, 1);
   const yesterday = addDays(today, -1);
   const formatDateHeading = (date: string) => {
     const shortDay = new Intl.DateTimeFormat("uk-UA", {
@@ -157,6 +158,37 @@ export default function Shopping() {
       if (b.due_date) return 1;
       return b.created_at.localeCompare(a.created_at);
     });
+  const groupedActiveTasks = [
+    {
+      id: "overdue",
+      label: "Прострочені",
+      items: activeTasks.filter(
+        (task) => Boolean(task.due_date && task.due_date < today),
+      ),
+    },
+    {
+      id: "today",
+      label: "Сьогодні",
+      items: activeTasks.filter((task) => task.due_date === today),
+    },
+    {
+      id: "tomorrow",
+      label: "Завтра",
+      items: activeTasks.filter((task) => task.due_date === tomorrow),
+    },
+    {
+      id: "upcoming",
+      label: "Заплановані",
+      items: activeTasks.filter(
+        (task) => Boolean(task.due_date && task.due_date > tomorrow),
+      ),
+    },
+    {
+      id: "nodate",
+      label: "Без дати",
+      items: activeTasks.filter((task) => !task.due_date),
+    },
+  ].filter((group) => group.items.length > 0);
   const doneTasks = myTasks.filter((task) => task.completed);
   const doneTaskEntries = doneTasks.map((task) => ({
     task,
@@ -414,29 +446,37 @@ export default function Shopping() {
             {taskView === "active" ? (
               <PagedList
                 key="tasks-active"
-                items={activeTasks}
-                render={(task) => (
-                  <SwipeRow
-                    key={task.id}
-                    onSwipeRight={() =>
-                      void updatePersonalTask(
-                        task.id,
-                        { completed: true },
-                        "Виконано",
-                      )
-                    }
-                    onSwipeLeft={() => void removePersonalTask(task.id)}
-                    rightLabel="Виконано"
-                    leftLabel="Видалити"
-                    rightIcon={<Check size={15} />}
-                    leftIcon={<Trash2 size={15} />}
+                items={groupedActiveTasks}
+                render={(group) => (
+                  <section
+                    className="shopping-category-group task-group"
+                    key={group.id}
                   >
-                    <PersonalTaskRow
-                      task={task}
-                      today={today}
-                      onEdit={() => setTaskForm(task)}
-                    />
-                  </SwipeRow>
+                    <h2 className="shopping-category-heading">{group.label}</h2>
+                    {group.items.map((task) => (
+                      <SwipeRow
+                        key={task.id}
+                        onSwipeRight={() =>
+                          void updatePersonalTask(
+                            task.id,
+                            { completed: true },
+                            "Виконано",
+                          )
+                        }
+                        onSwipeLeft={() => void removePersonalTask(task.id)}
+                        rightLabel="Виконано"
+                        leftLabel="Видалити"
+                        rightIcon={<Check size={15} />}
+                        leftIcon={<Trash2 size={15} />}
+                      >
+                        <PersonalTaskRow
+                          task={task}
+                          today={today}
+                          onEdit={() => setTaskForm(task)}
+                        />
+                      </SwipeRow>
+                    ))}
+                  </section>
                 )}
                 empty={
                   <EmptyState

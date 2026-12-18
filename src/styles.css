@@ -1428,7 +1428,7 @@ select option {
 .tasks-section-switch button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 6px;
   min-height: 36px;
   padding: 6px 10px;
@@ -1438,7 +1438,7 @@ select option {
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  text-align: left;
+  text-align: center;
   transition:
     background 0.18s,
     color 0.18s;
@@ -1471,7 +1471,16 @@ select option {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 4px 8px 0;
+}
+.task-row .item-name {
+  flex: 0 1 auto;
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .task-row-meta {
   display: flex;
@@ -1516,14 +1525,17 @@ select option {
   font-size: 12px;
   white-space: nowrap;
 }
-.shopping-row + .shopping-row:before {
+.shopping-row + .shopping-row:before,
+.shopping-screen .swipe-row + .swipe-row::before {
   content: "";
   position: absolute;
   top: 0;
   left: 16px;
-  right: 56px;
+  right: 16px;
   height: 1px;
   background: color-mix(in srgb, var(--line) 75%, transparent);
+  z-index: 2;
+  pointer-events: none;
 }
 .check-button {
   width: 44px;
