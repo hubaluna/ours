@@ -688,7 +688,7 @@ test("plants show an individual watering countdown and record watering", async (
   await page.getByText("Догляд та нагадування").click();
   await page.getByLabel("Інтервал перевірки, днів").fill("21");
   const lastWatered = new Date();
-  lastWatered.setDate(lastWatered.getDate() - 30);
+  lastWatered.setDate(lastWatered.getDate() - 45);
   await page
     .getByLabel("Останній полив")
     .fill(lastWatered.toISOString().slice(0, 10));
